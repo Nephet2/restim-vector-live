@@ -1,0 +1,442 @@
+"""Civet pressure control window: Handy stroke and Restim volume tabs, each with
+an A/B step mode and a response-curve mode, and a VacuGlide speed tab (curve only)."""
+import json
+import math
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+from .pressure_control import NUMBERS
+from .spatial_curves_math import evaluate
+
+PLOT, GRID, MUTED, LINE = '#121d2c', '#26374c', '#acbed2', '#7ddfcb'
+SHAPES = {'falling': [[0, 100], [100, 0]],
+          'late fall': [[0, 100], [40, 95], [100, 0]],
+          'early fall': [[0, 100], [30, 40], [100, 0]],
+          'step at half': [[0, 100], [45, 100], [55, 0], [100, 0]],
+          'flat (off)': [[0, 100], [100, 100]]}
+MODE_LABELS = {'ab': 'A/B step (reduce by %)', 'curve': 'Response curve (CivLOW to CivHIGH)'}
+# −/+ step per field: the window is often used from a VR controller without a keyboard.
+STEPS = dict(lower=.05, upper=.05, reduction=5, response=.05, recovery=.5, stroke_reduction=5,
+             stroke_response=.1, stroke_recovery=1, civ_low=.05, civ_high=.05, stroke_average=.5,
+             stroke_hold=1, stroke_deadband=1, stroke_min=5,
+             vol_civ_low=.05, vol_civ_high=.05, vol_average=.5, vol_hold=1, vol_recovery=.5,
+             vol_deadband=1, vol_min=5, civ_delta=.05, vol_civ_delta=.05, stroke_track=10, vol_track=10,
+             glide_civ_low=.05, glide_civ_high=.05, glide_average=.5, glide_hold=1, glide_recovery=.5,
+             glide_deadband=1, glide_min=5, glide_civ_delta=.05, glide_track=10)
+# CivHIGH is entered as kPa above CivLOW (so it moves with a tracked baseline);
+# it is stored as civ_high = civ_low + delta.
+DELTAS = {'civ_delta': ('civ_low', 'civ_high'), 'vol_civ_delta': ('vol_civ_low', 'vol_civ_high'),
+          'glide_civ_delta': ('glide_civ_low', 'glide_civ_high')}
+LOOPS = {'': 'stroke_loop', 'vol_': 'volume_loop', 'glide_': 'glide_loop'}
+DELTA_RANGE = (.05, 5.)
+BUTTON = dict(font=('Segoe UI', 11, 'bold'), width=3, pady=0, repeatdelay=450, repeatinterval=90)
+
+
+def step_value(text, step, lo, hi):
+    """Text after one −/+ press, snapped to the step and kept inside the field's range."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = lo if step > 0 else hi
+    value = round((value + step) / abs(step)) * abs(step)
+    value = max(lo, min(hi, value))
+    decimals = max(0, -math.floor(math.log10(abs(step)) + 1e-9)) if abs(step) < 1 else 0
+    return f'{value:.{decimals}f}'
+
+
+def nice_ticks(lo, hi, most=6):
+    """Round kPa values for the pressure axis between lo and hi."""
+    span = hi - lo
+    for step in (.01, .02, .025, .05, .1, .2, .25, .5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100):
+        if span / step <= most - 1:
+            break
+    first = math.ceil(lo / step - 1e-9) * step
+    ticks, value = [], first
+    while value <= hi + 1e-9:
+        ticks.append(round(value, 6))
+        value += step
+    return ticks
+
+
+class CurveEditor:
+    """Drawn response curve for one output (stroke or volume), with live markers."""
+    # Labels (the Pawprints curves window, 2026-12-04, uses movement-score wording).
+    AXIS_TEXT, LOW_NAME, DRIVE_NAME, UNIT, DIGITS = 'averaged pressure, kPa', 'CivLOW', 'Averaged', ' kPa', 2
+    def __init__(self, parent, control, window, key, prefix, title, noun):
+        self.control, self.window, self.key, self.noun = control, window, key, noun
+        self.low_key, self.high_key = f'{prefix}civ_low', f'{prefix}civ_high'
+        self.min_key = f'{prefix}min' if prefix else 'stroke_min'
+        self.loop_name = LOOPS[prefix]
+        self.curve = json.loads(json.dumps(control.settings[key]))
+        self.drag = None
+        head = ttk.Frame(parent); head.pack(fill='x')
+        ttk.Label(head, text=title, font=('Segoe UI', 10, 'bold')).pack(side='left')
+        self.interpolation = tk.StringVar(value=self.curve['interpolation'])
+        menu = ttk.Combobox(head, textvariable=self.interpolation, values=('linear', 'smooth'),
+                            state='readonly', width=8)
+        menu.pack(side='right')
+        self.shape = tk.StringVar(value='Shape...')
+        shapes = ttk.Combobox(head, textvariable=self.shape, values=tuple(SHAPES), state='readonly', width=12)
+        shapes.pack(side='right', padx=6)
+        ttk.Label(parent, text='Double-click to add a point  |  Drag to reshape  |  Right-click a point to remove',
+                  foreground='#666').pack(anchor='w', pady=(2, 4))
+        canvas = self.canvas = tk.Canvas(parent, width=440, height=300, bg=PLOT, highlightthickness=0)
+        canvas.pack(fill='both', expand=True)
+        self.readout = ttk.Label(parent, text='', foreground='#666')
+        self.readout.pack(anchor='w', pady=(4, 0))
+        shapes.bind('<<ComboboxSelected>>', self.change_shape)
+        menu.bind('<<ComboboxSelected>>', self.change_interpolation)
+        canvas.bind('<ButtonPress-1>', lambda e: setattr(self, 'drag', self.closest(e)))
+        canvas.bind('<B1-Motion>', self.move)
+        canvas.bind('<ButtonRelease-1>', self.release)
+        canvas.bind('<Double-Button-1>', self.add)
+        canvas.bind('<Button-3>', self.remove)
+        canvas.bind('<Configure>', lambda e: self.draw())
+
+    def coords(self, x, y):
+        w, h = max(200, self.canvas.winfo_width()), max(150, self.canvas.winfo_height())
+        return 46 + x * (w - 62) / 100, 26 + (100 - y) * (h - 62) / 100
+
+    def data(self, event):
+        w, h = max(200, self.canvas.winfo_width()), max(150, self.canvas.winfo_height())
+        return (max(0, min(100, (event.x - 46) * 100 / (w - 62))),
+                max(0, min(100, 100 - (event.y - 26) * 100 / (h - 62))))
+
+    def floor(self):
+        return self.control.settings[self.min_key]
+
+    def closest(self, event):
+        floor = self.floor()
+        best = min((math.hypot(event.x - self.coords(x, floor + (100 - floor) * y / 100)[0],
+                               event.y - self.coords(x, floor + (100 - floor) * y / 100)[1]), i)
+                   for i, (x, y) in enumerate(self.curve['points']))
+        return best[1] if best[0] <= 12 else None
+
+    def commit(self):
+        try:
+            self.control.set_curve(self.key, self.curve)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Pressure control', str(exc), parent=self.window)
+        self.draw()
+
+    def release(self, event):
+        if self.drag is not None: self.commit()
+        self.drag = None
+
+    def unscale(self, y):
+        floor = self.floor()
+        return max(0, min(100, (y - floor) * 100 / (100 - floor))) if floor < 100 else 100
+
+    def move(self, event):
+        index, points = self.drag, self.curve['points']
+        if index is None: return
+        x, y = self.data(event)
+        x = points[index][0] if index in (0, len(points) - 1) else \
+            max(points[index - 1][0] + .1, min(points[index + 1][0] - .1, x))
+        points[index] = [round(x, 2), round(self.unscale(y), 2)]
+        self.draw()
+
+    def add(self, event):
+        if self.closest(event) is not None: return
+        x, y = self.data(event)
+        x, y = round(x, 2), round(self.unscale(y), 2)
+        points = self.curve['points']
+        if len(points) >= 24 or any(abs(x - p[0]) < .1 for p in points): return
+        points.append([x, y]); points.sort(key=lambda p: p[0])
+        self.commit()
+
+    def remove(self, event):
+        index, points = self.closest(event), self.curve['points']
+        if index is not None and index not in (0, len(points) - 1):
+            del points[index]
+            self.commit()
+
+    def change_shape(self, event=None):
+        self.curve = dict(points=[p[:] for p in SHAPES[self.shape.get()]], interpolation=self.interpolation.get())
+        self.shape.set('Shape...')
+        self.commit()
+
+    def change_interpolation(self, event=None):
+        self.curve['interpolation'] = self.interpolation.get()
+        self.commit()
+
+    def draw(self, state=None):
+        canvas = self.canvas
+        if not canvas.winfo_exists() or self.drag is not None and state is not None: return
+        canvas.delete('all')
+        settings = self.control.settings
+        left_x, top = self.coords(0, 100); right_x, bottom = self.coords(100, 0)
+        state = state or self.control.snapshot()
+        loop = state[self.loop_name]
+        lo, hi = settings[self.low_key], settings[self.high_key]
+        if loop.get('low_kpa') is not None: lo, hi = loop['low_kpa'], loop['high_kpa']
+        for tick in (0, 25, 50, 75, 100):
+            y = self.coords(0, tick)[1]
+            canvas.create_line(left_x, y, right_x, y, fill=GRID)
+            canvas.create_text(left_x - 6, y, text=str(tick), anchor='e', fill=MUTED, font=('Segoe UI', 8))
+        for kpa in nice_ticks(lo, hi):
+            x = self.coords((kpa - lo) / (hi - lo) * 100, 0)[0]
+            canvas.create_line(x, top, x, bottom, fill=GRID)
+            canvas.create_text(x, bottom + 11, text=f'{kpa:g}', fill=MUTED, font=('Segoe UI', 8))
+        canvas.create_text(right_x, bottom + 26, text=self.AXIS_TEXT, anchor='e', fill=MUTED,
+                           font=('Segoe UI', 8))
+        canvas.create_text(left_x - 30, top - 14, text=f'{self.noun.lower()} %', anchor='w', fill=MUTED,
+                           font=('Segoe UI', 8))
+        floor = self.floor()
+        line = [v for i in range(201) for v in self.coords(i / 2, floor + (100 - floor) * evaluate(self.curve, i / 200))]
+        canvas.create_line(*line, fill=LINE, width=2)
+        if floor > 0:
+            y = self.coords(0, floor)[1]
+            canvas.create_line(left_x, y, right_x, y, fill='#61778f', dash=(4, 3))
+        for x, y in self.curve['points']:
+            px, py = self.coords(x, floor + (100 - floor) * y / 100)
+            canvas.create_oval(px - 5, py - 5, px + 5, py + 5, fill=LINE, outline=PLOT, width=2)
+        if loop['average_kpa'] is not None:
+            drive = loop['drive']
+            x, y = self.coords(drive * 100, loop['curve_target'] * 100)
+            canvas.create_oval(x - 8, y - 8, x + 8, y + 8, outline='white', width=2)       # curve now
+            x, y = self.coords(drive * 100, loop['value'] * 100)
+            canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill='#ef97b9', outline='white')  # being sent
+            phase = 'steady'
+            if loop['decaying']:
+                left_s = loop['hold_left'] or 0
+                phase = f'holding {left_s:.1f} s' if left_s > 0 else 'recovering'
+            d = self.DIGITS
+            base = f"{self.LOW_NAME} {lo:.{d}f} (tracking)  |  " if loop.get('tracking') else ''
+            self.readout.configure(text=f"{base}{self.DRIVE_NAME} {loop['average_kpa']:.{d}f}{self.UNIT}  |  "
+                                        f"Curve {loop['curve_target']*100:.0f}%"
+                                        f"  |  {self.noun} {loop['value']*100:.0f}%  |  {phase}")
+        else:
+            self.readout.configure(text=f'White ring: curve at {self.AXIS_TEXT.split(",")[0]}. Pink dot: {self.noun.lower()} '
+                                        'being sent (shown while this curve mode is enabled).')
+
+
+def show(control, parent, stop_output):
+    window = control.window = tk.Toplevel(parent)
+    window.title('Civet pressure control')
+    box = ttk.Frame(window, padding=16)
+    box.pack(fill='both', expand=True)
+    row = ttk.Frame(box); row.pack(fill='x')
+    ttk.Button(row, text='Connect Civet', command=control.sensor.connect).pack(side='left')
+
+    def disconnect():
+        if control.active: stop_output()
+        control.sensor.disconnect()
+    ttk.Button(row, text='Disconnect', command=disconnect).pack(side='left', padx=8)
+    status = ttk.Label(box, wraplength=980); status.pack(anchor='w', pady=(10, 4))
+    entries = {}
+    note = tk.StringVar()
+    pending = {'after': None}
+    limits = {key: (lo, hi) for key, lo, hi in NUMBERS}
+    limits.update({key: DELTA_RANGE for key in DELTAS})
+    editors = {}
+
+    def current_values(stroke_mode, volume_mode):
+        values = {k: v.get() for k, v in entries.items() if k not in DELTAS}
+        for key, (low, high) in DELTAS.items():
+            delta = float(entries[key].get())
+            if not DELTA_RANGE[0] <= delta <= DELTA_RANGE[1]:
+                raise ValueError(f'CivHIGH must be {DELTA_RANGE[0]:g} to {DELTA_RANGE[1]:g} kPa above CivLOW')
+            values[high] = round(float(values[low]) + delta, 4)
+        return control.validate({**values,
+                                 'stroke_mode': stroke_mode, 'volume_mode': volume_mode,
+                                 **{key: editor.curve for key, editor in editors.items()}})
+
+    def live_apply():
+        """Apply the numeric fields without changing modes or what is enabled (−/+ and Enter)."""
+        pending['after'] = None
+        try:
+            values = current_values(control.settings['stroke_mode'], control.settings['volume_mode'])
+            control.configure(values, control.enabled, control.stroke_enabled)
+            control.save()
+            note.set('Applied')
+        except Exception as exc:
+            note.set(f'Not applied: {exc}')
+
+    def schedule_apply():
+        note.set('Applying…')
+        if pending['after']: window.after_cancel(pending['after'])
+        pending['after'] = window.after(500, live_apply)
+
+    def step(key, direction):
+        lo, hi = limits[key]
+        entries[key].set(step_value(entries[key].get(), direction * STEPS[key], lo, hi))
+        schedule_apply()
+
+    def field(parent, key, label, width=30):
+        line = ttk.Frame(parent)
+        if width: line.pack(fill='x', pady=1)
+        else: line.pack(side='left', pady=1)   # inline, for the shared A/B row
+        ttk.Label(line, text=label, **({'width': width} if width else {})).pack(side='left', padx=(0, 4))
+        if key in DELTAS:
+            low, high = DELTAS[key]
+            value = round(control.settings[high] - control.settings[low], 4)
+        else:
+            value = control.settings[key]
+        entries[key] = tk.StringVar(value=f'{value:g}')
+        tk.Button(line, text='−', command=lambda: step(key, -1), **BUTTON).pack(side='left')
+        entry = ttk.Entry(line, textvariable=entries[key], width=8, justify='center')
+        entry.pack(side='left', padx=3)
+        entry.bind('<Return>', lambda e: schedule_apply())
+        tk.Button(line, text='+', command=lambda: step(key, 1), **BUTTON).pack(side='left', padx=(0, 18))
+
+    def fields(parent, rows):
+        for key, label in rows: field(parent, key, label)
+
+    def heading(parent, text):
+        ttk.Label(parent, text=text, foreground='#666').pack(anchor='w', pady=(6, 0))
+
+    # Handy stroke range mirror: same HandyControl as the Handy window's slider.
+    handy = getattr(control, 'handy_control', None)
+    range_text = tk.StringVar()
+    if handy is not None:
+        from .handy_panel import RangeControl, configure_range_handle
+        low_var, high_var = tk.DoubleVar(value=handy.low), tk.DoubleVar(value=handy.high)
+
+        def range_changed(handle):
+            value = (low_var if handle == 'low' else high_var).get()
+            try:
+                configure_range_handle(handy, handle, value)
+            except (ValueError, TypeError) as exc:
+                messagebox.showerror('Handy stroke range', str(exc), parent=window)
+
+        def nudge(handle, delta):
+            mirror.handle = handle
+            mirror.apply((low_var if handle == 'low' else high_var).get() + delta)
+
+        line = ttk.Frame(box); line.pack(fill='x', pady=(0, 4))
+        ttk.Label(line, text='Handy stroke range', width=18).pack(side='left')
+        for text, args in (('−', ('low', -1)), ('+', ('low', 1))):
+            tk.Button(line, text=text, command=lambda a=args: nudge(*a), **BUTTON).pack(side='left', padx=1)
+        mirror = RangeControl(line, low_var, high_var, range_changed)
+        mirror.pack(side='left', fill='x', expand=True, padx=6)
+        for text, args in (('−', ('high', -1)), ('+', ('high', 1))):
+            tk.Button(line, text=text, command=lambda a=args: nudge(*a), **BUTTON).pack(side='left', padx=1)
+        ttk.Label(line, textvariable=range_text, width=22, anchor='e').pack(side='left', padx=(8, 0))
+
+    shared = ttk.Frame(box); shared.pack(fill='x', pady=(2, 6))
+    ttk.Label(shared, text='A/B thresholds (both A/B modes)', width=30).pack(side='left')
+    field(shared, 'lower', 'A · restore at kPa', width=0)
+    field(shared, 'upper', 'B · reduce at kPa', width=0)
+
+    tabs = ttk.Notebook(box); tabs.pack(fill='both', expand=True)
+    style = ttk.Style(window)
+    style.configure('Civet.TNotebook.Tab', padding=(18, 6), font=('Segoe UI', 10, 'bold'))
+    tabs.configure(style='Civet.TNotebook')
+
+    def tab(title):
+        frame = ttk.Frame(tabs, padding=(10, 10)); tabs.add(frame, text=title)
+        left = ttk.Frame(frame); left.pack(side='left', fill='y', anchor='n')
+        right = ttk.Frame(frame); right.pack(side='left', fill='both', expand=True, padx=(24, 0))
+        return left, right
+
+    # --- Handy stroke tab ---
+    left, right = tab('Handy stroke')
+    stroke = tk.BooleanVar(value=control.stroke_enabled)
+    ttk.Checkbutton(left, text='Enable Handy stroke control', variable=stroke).pack(anchor='w', pady=(0, 4))
+    stroke_mode = tk.StringVar(value=control.settings['stroke_mode'])
+    for value, label in MODE_LABELS.items():
+        ttk.Radiobutton(left, text=label, value=value, variable=stroke_mode).pack(anchor='w')
+    heading(left, 'A/B step')
+    fields(left, [('stroke_reduction', 'Reduce stroke length by %'), ('stroke_response', 'Stroke response seconds')])
+    heading(left, 'Both modes')
+    fields(left, [('stroke_recovery', 'Stroke recovery seconds')])
+    heading(left, 'Response curve')
+    fields(left, [('civ_low', 'CivLOW kPa (start set point)'), ('civ_delta', 'CivHIGH, kPa above CivLOW'),
+                  ('stroke_track', 'CivLOW tracking s (0 = fixed)'),
+                  ('stroke_average', 'Pressure averaging seconds'), ('stroke_hold', 'Hold before recovery seconds'),
+                  ('stroke_deadband', 'Dead band % of CivLOW–HIGH'), ('stroke_min', 'Minimum stroke %')])
+    editors['stroke_curve'] = CurveEditor(right, control, window, 'stroke_curve', '', 'Stroke response curve', 'Stroke')
+    ttk.Label(right, text='Rising pressure narrows the stroke at once; when pressure falls past the dead band it holds, '
+              'then recovers. The Handy adds about 1 s of cloud delay.', wraplength=620,
+              foreground='#444').pack(anchor='w', pady=(6, 0))
+
+    # --- Restim volume tab ---
+    left, right = tab('Restim volume')
+    enabled = tk.BooleanVar(value=control.enabled)
+    ttk.Checkbutton(left, text='Enable Restim volume control', variable=enabled).pack(anchor='w', pady=(0, 4))
+    volume_mode = tk.StringVar(value=control.settings['volume_mode'])
+    for value, label in MODE_LABELS.items():
+        ttk.Radiobutton(left, text=label, value=value, variable=volume_mode).pack(anchor='w')
+    heading(left, 'A/B step')
+    fields(left, [('reduction', 'Reduce volume by %'), ('response', 'Response seconds'),
+                  ('recovery', 'Recovery seconds')])
+    heading(left, 'Response curve')
+    fields(left, [('vol_civ_low', 'CivLOW kPa (start set point)'), ('vol_civ_delta', 'CivHIGH, kPa above CivLOW'),
+                  ('vol_track', 'CivLOW tracking s (0 = fixed)'),
+                  ('vol_average', 'Pressure averaging seconds'), ('vol_hold', 'Hold before recovery seconds'),
+                  ('vol_recovery', 'Recovery seconds'), ('vol_deadband', 'Dead band % of CivLOW–HIGH'),
+                  ('vol_min', 'Minimum volume %')])
+    editors['vol_curve'] = CurveEditor(right, control, window, 'vol_curve', 'vol_', 'Volume response curve', 'Volume')
+    ttk.Label(right, text='Scales Restim volume at the final send (no cloud delay); cuts ramp over one audio block. '
+              'Applied after Gwendolyn\'s level band, so Civet always has the last word.', wraplength=620,
+              foreground='#444').pack(anchor='w', pady=(6, 0))
+
+    # --- VacuGlide speed tab (2026-12-04): curve only ---
+    left, right = tab('VacuGlide speed')
+    glide = tk.BooleanVar(value=control.glide_enabled)
+    ttk.Checkbutton(left, text='Enable VacuGlide speed control', variable=glide).pack(anchor='w', pady=(0, 4))
+    heading(left, 'Response curve')
+    fields(left, [('glide_civ_low', 'CivLOW kPa (start set point)'), ('glide_civ_delta', 'CivHIGH, kPa above CivLOW'),
+                  ('glide_track', 'CivLOW tracking s (0 = fixed)'),
+                  ('glide_average', 'Pressure averaging seconds'), ('glide_hold', 'Hold before recovery seconds'),
+                  ('glide_recovery', 'Recovery seconds'), ('glide_deadband', 'Dead band % of CivLOW–HIGH'),
+                  ('glide_min', 'Minimum speed %')])
+    editors['glide_curve'] = CurveEditor(right, control, window, 'glide_curve', 'glide_', 'VacuGlide speed curve',
+                                         'Speed')
+    ttk.Label(right, text='Scales whatever VacuGlide runs (script, Funscript, blend or speed slider, under the trim): '
+              '100% leaves it alone, 0% rests the motor. Rising pressure cuts at once; falling pressure holds, then '
+              'recovers. Updates go out every 0.5 s plus cloud delay, so it suits slow swings.', wraplength=620,
+              foreground='#444').pack(anchor='w', pady=(6, 0))
+
+    def apply():
+        try:
+            values = current_values(stroke_mode.get(), volume_mode.get())
+            if control.enabled and not enabled.get(): stop_output()
+            control.configure(values, enabled.get(), stroke.get(), glide.get())
+            control.save()
+            note.set('Applied')
+        except Exception as exc:
+            messagebox.showerror('Pressure control', str(exc), parent=window)
+    bottom = ttk.Frame(box); bottom.pack(fill='x', pady=(8, 0))
+    ttk.Button(bottom, text='Apply settings', command=apply).pack(side='left')
+    ttk.Label(bottom, textvariable=note, foreground='#666').pack(side='left', padx=8)
+    ttk.Label(bottom, text='Curve edits, −/+ and Enter apply at once (hold a button to repeat); modes and Enable '
+              'boxes need Apply. Stale readings latch volume at zero, stop the Handy and rest VacuGlide: switch '
+              'them off and Apply, reconnect, then re-enable.', wraplength=640, foreground='#444').pack(side='left', padx=(12, 0))
+
+    def mode_name(mode):
+        return MODE_LABELS[mode].split(' (')[0]
+
+    def refresh():
+        if not window.winfo_exists(): return
+        control.stroke_advance()
+        if control.enabled: control.target()   # keeps the volume loop live while Restim is idle
+        if control.glide_enabled: control.glide_factor()   # and the VacuGlide loop while it is idle
+        state = control.snapshot(); sensor = state['sensor']
+        pressure = '—' if sensor['pressure_kpa'] is None else f"{sensor['pressure_kpa']:.2f} kPa"
+        settings = state['settings']
+        factor = state['volume_loop']['value'] if settings['volume_mode'] == 'curve' else state['volume_factor']
+        volume = (f"Restim volume {factor*100:.0f}% ({mode_name(settings['volume_mode'])})"
+                  if state['enabled'] else 'Volume control off')
+        stroke_text = (f"Handy stroke length {state['stroke_factor']*100:.0f}% ({mode_name(settings['stroke_mode'])})"
+                       if state['stroke_enabled'] else 'Stroke control off')
+        glide_text = (f"VacuGlide speed {state['glide_factor']*100:.0f}% (Response curve)"
+                      if state['glide_enabled'] else 'VacuGlide control off')
+        ab = 'OFF' if not (state['enabled'] or state['stroke_enabled']) else ('REDUCED' if state['reduced'] else 'NORMAL')
+        status.configure(text=f"{sensor['status']} · {pressure} · A/B {ab}\n{volume} · {stroke_text} · {glide_text}\n{state['fault']}")
+        for editor in editors.values():
+            if editor.drag is None: editor.draw(state)
+        if handy is not None:
+            for variable, value in ((low_var, handy.low), (high_var, handy.high)):
+                if variable.get() != value: variable.set(value)
+            low, high = handy.effective_range()
+            range_text.set(f'{handy.low:.0f}–{handy.high:.0f}% → Civet {low:.0f}–{high:.0f}%'
+                           if (low, high) != (handy.low, handy.high) else f'{handy.low:.0f}–{handy.high:.0f}%')
+            mirror.redraw()
+        window.after(200, refresh)
+    refresh()
+    window.update_idletasks()
+    width, height = max(1020, box.winfo_reqwidth() + 32), max(640, box.winfo_reqheight() + 32)
+    window.minsize(width, height)
+    window.geometry(f'{width}x{height}')

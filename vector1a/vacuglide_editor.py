@@ -250,6 +250,20 @@ class Editor:
         self.averaging_scale.pack(side="left", padx=5)
         ttk.Label(row, textvariable=self.averaging_label, width=6).pack(side="left")
 
+        # 2026-12-04: how fast a full 0-100 Funscript stroke must be to count as 100% speed.
+        row = ttk.Frame(panel)
+        row.pack(fill="x", pady=2)
+        self.full_speed_seconds = tk.DoubleVar(value=motion.full_speed_seconds)
+        self.full_speed_label = tk.StringVar(value=f"{motion.full_speed_seconds:.2f} s")
+        ttk.Label(row, text="Funscript full speed at a full stroke in").pack(side="left")
+        self.full_speed_scale = ttk.Scale(row, from_=motion.MIN_FULL_SPEED, to=motion.MAX_FULL_SPEED,
+                                          variable=self.full_speed_seconds, length=160,
+                                          command=self.full_speed_changed)
+        self.full_speed_scale.pack(side="left", padx=5)
+        ttk.Label(row, textvariable=self.full_speed_label, width=7).pack(side="left")
+        ttk.Label(row, text="(slower = ordinary scripts reach 100%; default 0.17 s)",
+                  foreground="#526373").pack(side="left", padx=(6, 0))
+
         for value, color in ((self.live_status, "#27546b"), (self.device_note, "#8a5a00")):
             status_row = ttk.Frame(panel, height=32)
             status_row.pack(fill="x")
@@ -288,6 +302,13 @@ class Editor:
         seconds = round(float(value), 1)
         self.control.motion.set_speed_window(seconds)
         self.averaging_label.set(f"{seconds:.1f} s")
+        self.control.save_follow_settings()
+
+    def full_speed_changed(self, value):
+        seconds = round(float(value), 2)
+        self.control.motion.set_full_speed(seconds)
+        self.full_speed_label.set(f"{seconds:.2f} s")
+        self.control.save_follow_settings()
 
     def save_limits(self):
         try:

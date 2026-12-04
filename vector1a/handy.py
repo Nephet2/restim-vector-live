@@ -12,6 +12,14 @@ from urllib.parse import urlsplit
 from urllib.request import Request, getproxies, urlopen
 
 
+# Cloud front ends silently close idle keep-alive sockets; the next request on
+# such a socket fails although the server never saw it. Reopen after this idle.
+IDLE_REUSE_SECONDS = 4.
+# Requests that are safe to resend once after a connection failure: reads and
+# preparation that only selects HSP mode. Motion/stop requests are never replayed.
+RETRYABLE = {"mode", "hsp/setup"}
+
+
 class HandyHTTPError(ValueError):
     def __init__(self, status, path, explanation=""):
         self.status = status
@@ -72,6 +80,7 @@ class HandyAPI:
         self.global_stroke = None
         self.manual_slide_changed = False
         self._connection = None
+        self._connection_used = 0.
         self._proxy = bool(getproxies().get("https"))
         self._manual_stroke = None
         self._manual_velocity = None
@@ -94,12 +103,15 @@ class HandyAPI:
         if self._proxy:
             return urlopen(request, timeout=timeout)
         target = urlsplit(request.full_url)
+        if self._connection is not None and monotonic() - self._connection_used > IDLE_REUSE_SECONDS:
+            self.close()
         if self._connection is None:
             self._connection = HTTPSConnection(target.hostname, timeout=timeout)
         try:
             self._connection.request(request.get_method(), target.path,
                                      body=request.data, headers=dict(request.header_items()))
             response = self._connection.getresponse()
+            self._connection_used = monotonic()
             if response.status >= 300:
                 data = response.read()
                 raise HTTPError(request.full_url, response.status, response.reason,
@@ -116,9 +128,23 @@ class HandyAPI:
         self.trace.append(f"{method} /{path} {json.dumps(body) if body is not None else ''}")
         data = None if body is None else json.dumps(body, allow_nan=False).encode()
         sent = monotonic()
+        retry = method == "GET" or path in RETRYABLE
         try:
-            with self._open(Request(f"{self.base}/{path}", data, self.headers, method=method), timeout=6) as response:
-                value = json.load(response)
+            while True:
+                try:
+                    with self._open(Request(f"{self.base}/{path}", data, self.headers, method=method), timeout=6) as response:
+                        value = json.load(response)
+                    break
+                except HTTPError:
+                    raise
+                except (URLError, TimeoutError, OSError, HTTPException) as exc:
+                    self.trace.append(f"Network failure {type(exc).__name__} after {round((monotonic() - sent) * 1000)} ms")
+                    if not retry:
+                        raise
+                    retry = False
+                    self.close()
+                    self.trace.append(f"Retrying {method} /{path} once on a new connection")
+                    sent = monotonic()
         except HTTPError as exc:
             explanation = ""
             try:
@@ -467,8 +493,10 @@ class HandyOutput:
                              "Enter your Handy Application Key in the API key field and reconnect. "
                              "The legacy position path has been disabled after its incorrect physical movement.")
 
-    def stream(self, sampler, now, revision=None, breakpoints=None):
-        """sampler(dt) returns a bounded 0..1 position dt seconds from now."""
+    def stream(self, sampler, now, revision=None, breakpoints=None, horizon=None):
+        """sampler(dt) returns a bounded 0..1 position dt seconds from now.
+
+        horizon limits planning to motion that is already known (live sources)."""
         self.poll()
         if not self.active or not self.connected or self.pending:
             return
@@ -528,7 +556,8 @@ class HandyOutput:
             if slots <= 0:
                 return
             stamp = self.stream_end
-            end = now + self.buffer_window
+            window = self.buffer_window if horizon is None else max(0., min(self.buffer_window, horizon))
+            end = now + window
             if stamp >= end:
                 return
             knots = [now + delta for delta in breakpoints(stamp - now, end - now)] if breakpoints else []
@@ -551,7 +580,9 @@ class HandyOutput:
                        and self.edit_tolerance < .02):
                     self.edit_tolerance *= 2
                     vertices = trajectory_points(sample, stamp, end, knots, tolerance=self.edit_tolerance)
-            bulk_start = starting and not quick_restart and len(vertices) > 90 and capacity > 100
+            # A live source cannot prefill beyond what has arrived: start directly.
+            bulk_start = (horizon is None and starting and not quick_restart
+                          and len(vertices) > 90 and capacity > 100)
             if bulk_start:
                 # Plan for the expected completion of prefill, rather than
                 # creating a plan that is already old when playback begins.

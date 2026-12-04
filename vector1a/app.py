@@ -16,6 +16,8 @@ from .parameter_curves import (default_curves, validate_parameter_curves,
 from .parameter_curve_editor import ParameterCurveEditor
 from .output_ranges import match_volume_response
 from .pressure_control import PressureControl
+from .pawprints_motion import PawprintsControl
+from .motion_control import CombinedControl, MotionControl, PawprintsDrive
 from .custom_spatial import CurveEditor, make_preset, validate_curves, evaluate_curves, validate_profile, validated_profiles
 from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED, EventEngine
@@ -27,6 +29,7 @@ from dataclasses import fields as dataclass_fields
 from .output_config import OutputConfig, freeze_curves
 from .input_pipeline import InputPipeline, TempoController
 from .output_composer import OutputComposer
+from .gwendolyn_band import BandRefused, GwendolynBand
 from .settings_codec import SettingsCodec, STATE_KEYS
 from .navigation import build_navigation
 from .spatial_visibility import SpatialVisibility
@@ -43,6 +46,7 @@ from .director import DirectorBridge, DirectorServer
 from .vacuglide import VacuGlideOutput
 from .handy import HandyOutput
 from .handy_control import HandyControl
+from .handy_live import LiveLookahead, LABEL as HANDY_LIVE_SOURCE, load_follow_source, save_follow_source
 from .vacuglide_control import VacuGlideControl
 from .vacuglide_panel import show_vacuglide_panel
 from .generated_motion import GeneratedMotionSource, MotionPlan, PATTERNS
@@ -214,8 +218,7 @@ class VectorApp:
         "four_phase_slow_crossover_width", "four_phase_fast_crossover_width",
         "four_phase_directional_trajectory", "four_phase_reverse_width_scale",
         "four_phase_reverse_curve", "four_phase_reverse_sharpness",
-        "four_phase_reversal_emphasis", "four_phase_reversal_window",
-        "four_phase_reversal_strength", "four_phase_stroke_phase_texture",
+        # Boost near stroke reversal and Stroke-phase texture moved to Variation (2026-12-01).
         "motion_rising_volume_multiplier", "motion_falling_volume_multiplier",
         "four_phase_acceleration_width_scale", "four_phase_deceleration_width_scale",
         "four_phase_group_delay", "four_phase_group_delay_ms",
@@ -233,6 +236,13 @@ class VectorApp:
         "speed_linked_variation", "variation_full_speed_percent",
         "variation_fade_seconds", "four_phase_moving_sequence",
         "four_phase_moving_sequence_depth", "four_phase_moving_sequence_width",
+        # 2026-12-01: these shape how still or wild the signal feels, so a Variation preset
+        # keeps them. Damping and Envelope were added after Variation presets existed.
+        "four_phase_reversal_emphasis", "four_phase_reversal_window",
+        "four_phase_reversal_strength", "four_phase_stroke_phase_texture",
+        "frequency_damping", "pulse_frequency_damping", "pulse_rise_damping", "pulse_width_damping",
+        *(f"{name}_envelope_{suffix}" for name, _ in ENVELOPE_SETTING_AXES
+          for suffix in ("enabled", "attack", "release", "jerk", "advance")),
     )
     TOP_FOCUS_PROFILE_FIELDS = (
         "electrode_order",
@@ -494,6 +504,9 @@ class VectorApp:
         self.bottom_spatial_gain_min_percent = tk.DoubleVar(value=50.0)
         self.bottom_spatial_gain_max_percent = tk.DoubleVar(value=150.0)
         self.spatial_gain_ramp_percent_per_second = tk.DoubleVar(value=20.0)
+        # Gwendolyn level band (alpha95): ticked at every launch (user's choice, 2026-12-01; not a saved setting).
+        self.gwendolyn_level_band = tk.BooleanVar(value=True)
+        self.gwendolyn_band_status = tk.StringVar(value="Off")
         self.top_spatial_gain_display = tk.StringVar(value="100%")
         self.bottom_spatial_gain_display = tk.StringVar(value="100%")
         self._director_texture_profiles: dict[str, dict] = {}
@@ -585,6 +598,11 @@ class VectorApp:
         self.handy = HandyOutput()
         self.handy_control = HandyControl(self.handy, self._handy_transport)
         self._handy_l0_seen = -1e9
+        # Handy Follow source: the video clock (MPC / direct player) or MFP's
+        # live L0 played with the same look-ahead delay Restim uses.
+        self.handy_live = LiveLookahead()
+        self.handy_follow_source = tk.StringVar(value=load_follow_source())
+        self.handy_follow_source.trace_add("write", lambda *_: save_follow_source(self.handy_follow_source.get()))
         self.director_bridge = DirectorBridge()
         self.director_server = DirectorServer(self.director_bridge)
         self.orchestrator = SessionOrchestrator(self._set_startup_status)
@@ -597,9 +615,16 @@ class VectorApp:
         self.restim_sender = LatestFrameDispatcher("Primary", self._set_restim_status)
         self.prostate_sender = LatestFrameDispatcher("Prostate", self._set_prostate_status)
         self.pressure_control = PressureControl()
+        self.pawprints = PawprintsControl()  # 2026-12-04: movement feed for Gwendolyn
+        # 2026-12-04: Pawprints movement curves; outputs get Civet x Pawprints (factors multiply).
+        self.motion_control = MotionControl(PawprintsDrive(self.pawprints))
+        self.pawprints.open_curves = lambda: self.motion_control.show(self.root, self.stop)
+        self.output_control = CombinedControl(self.pressure_control, self.motion_control)
         self._pressure_fault_seen = False
-        self.restim.pressure_control = self.pressure_control
-        self.prostate_restim.pressure_control = self.pressure_control
+        self.restim.pressure_control = self.output_control
+        self.prostate_restim.pressure_control = self.output_control
+        self.handy_control.stroke_control = self.output_control
+        self.pressure_control.handy_control = self.handy_control  # stroke range mirror in the Civet window
         self._input_lock = threading.RLock()
         self._direct_input = None
         self._input_ready = True
@@ -617,6 +642,8 @@ class VectorApp:
         self.generated_motion = GeneratedMotionSource(self._receive_generated_l0)
         self.timeline = FunscriptTimeline()
         self.vacuglide_control = VacuGlideControl(self.vacuglide, self._vacuglide_transport)
+        self.vacuglide_control.pressure_control = self.output_control  # Civet x Pawprints VacuGlide speed
+        self.vacuglide_control.load_follow_settings()  # Funscript averaging and full speed (2026-12-04)
         self.passage = PassageController(transport=self.timeline.passage_transport)
         self.tempo = TempoController(self.timeline)
         self.input_pipeline = InputPipeline(self.engine, self.timeline, self.generated_motion, self.tempo)
@@ -668,9 +695,13 @@ class VectorApp:
         self._bottom_focus_transition = BottomFocusTransition(self.director_bottom_focus.get())
         self._top_spatial_gain = SpatialGainController()
         self._bottom_spatial_gain = SpatialGainController()
+        self.gwendolyn_band = GwendolynBand()
+        self.gwendolyn_band.set_enabled(bool(self.gwendolyn_level_band.get()))
+        self.gwendolyn_level_band.trace_add("write", lambda *_: self._sync_gwendolyn_band())
         self.output_composer = OutputComposer(
             self.engine, self.axis_router, self.event_engine,
-            self._top_spatial_gain, self._bottom_spatial_gain, self._bottom_focus_transition)
+            self._top_spatial_gain, self._bottom_spatial_gain, self._bottom_focus_transition,
+            band=self.gwendolyn_band)
         self.output_composer.passage = self.passage
         self.director_top_focus.trace_add("write", self._on_top_focus_changed)
         self.director_bottom_focus.trace_add("write", self._on_bottom_focus_changed)
@@ -1813,6 +1844,11 @@ class VectorApp:
 
     def _handy_transport(self):
         now = time.monotonic()
+        source = getattr(self, "handy_follow_source", None)
+        if source is not None and source.get() == HANDY_LIVE_SOURCE:
+            if self._direct_input is not None:
+                return None  # MFP L0 is ignored while a direct player drives Vector.
+            return self.handy_live.frame(now, float(self.engine.lookahead_seconds))
         if self._direct_input is not None:
             return self._direct_input.handy_transport(now, self.timeline.interpolation)
         frame = self.timeline.mfp_transport()
@@ -2847,6 +2883,8 @@ class VectorApp:
             "ok": True,
             "vector_version": __version__,
             "pressure_control": self.pressure_control.snapshot(),
+            "pawprints": self.pawprints.snapshot() if hasattr(self, "pawprints") else None,
+            "motion_control": self.motion_control.snapshot() if hasattr(self, "motion_control") else None,
             "vacuglide": self.vacuglide_control.director_state(),
             "running": control["engine_state"] == "Running" and control["output_enabled"],
             "engine_state": control["engine_state"],
@@ -2927,6 +2965,7 @@ class VectorApp:
                 "tempo_status": self.modifier_tempo_status.get(),
             },
             "focus_history": self._focus_history_state(),
+            "level_band": self.gwendolyn_band.state(),
             "spatial_gain": {
                 "top": self._top_spatial_gain.snapshot(
                     step=self._spatial_gain_parameters("top")[0],
@@ -3195,6 +3234,8 @@ class VectorApp:
                     self.restore_tempo()
                     request.status = 200
                     request.response = {"ok": True, "modifier": "authored", "tempo_scale": 1.0}
+                elif request.method == "POST" and request.path == "/v1/director/level":
+                    request.status, request.response = self._director_level(request.body)
                 elif request.method == "POST" and request.path in ("/v1/spatial-gain/top", "/v1/spatial-gain/bottom"):
                     region = request.path.rsplit("/", 1)[-1]
                     action = str(request.body.get("action", "")).strip().lower()
@@ -3262,6 +3303,59 @@ class VectorApp:
         else:
             self._stop_director()
         self._save_settings()
+
+    def _director_level(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/director/level: Gwendolyn's per-output level within the band (alpha95)."""
+        body = body if isinstance(body, dict) else {}
+        if body.get("epoch") is None or isinstance(body.get("epoch"), bool) \
+                or not isinstance(body.get("epoch"), (int, float)):
+            return 400, {"ok": False, "error": "epoch is required: read it from /v1/state level_band"}
+        ceiling = body.get("ceiling_seconds", GwendolynBand.MAX_CEILING)
+        if isinstance(ceiling, bool) or not isinstance(ceiling, (int, float)):
+            return 400, {"ok": False, "error": "ceiling_seconds must be a number"}
+        try:
+            result = self.gwendolyn_band.command(
+                body.get("primary"), body.get("prostate"), both=body.get("both"), hold=body.get("hold"),
+                request_id=body.get("request_id") or "", epoch=int(body["epoch"]), ceiling_seconds=float(ceiling))
+        except BandRefused as refused:
+            return refused.status, {"ok": False, "error": refused.message}
+        refresh = getattr(self, "_refresh_gwendolyn_band_status", None)
+        if callable(refresh):
+            refresh()
+        return 200, {**result, "level_band": self.gwendolyn_band.state()}
+
+    def _reset_gwendolyn_band(self, reason: str) -> None:
+        """Stop and Neutral: both outputs straight back to the baseline; earlier commands are stale."""
+        band = getattr(self, "gwendolyn_band", None)
+        if band is None:
+            return
+        band.reset(reason=reason)
+        VectorApp._refresh_gwendolyn_band_status(self)
+
+    def _sync_gwendolyn_band(self) -> None:
+        self.gwendolyn_band.set_enabled(bool(self.gwendolyn_level_band.get()))
+        self._refresh_gwendolyn_band_status()
+
+    def _gwendolyn_level_band_changed(self) -> None:
+        """The box: unticking puts both outputs back at the baseline at once (a lowered one rises)."""
+        self.gwendolyn_band.set_enabled(bool(self.gwendolyn_level_band.get()))
+        VectorApp._refresh_gwendolyn_band_status(self)
+        self._save_settings()
+
+    def _refresh_gwendolyn_band_status(self) -> None:
+        status = getattr(self, "gwendolyn_band_status", None)
+        if status is None:
+            return
+        state = self.gwendolyn_band.state()
+        if not state["enabled"]:
+            status.set("Off")
+            return
+
+        def percent(value):
+            value = round(float(value))
+            return "baseline" if value == 0 else f"{value:+d}%".replace("-", "−")
+        status.set(f"Primary {percent(state['primary_offset_percent'])} · "
+                   f"Prostate {percent(state['prostate_offset_percent'])}")
 
     def _director_events_enabled_changed(self) -> None:
         if not self.director_events_enabled.get():
@@ -3499,22 +3593,25 @@ class VectorApp:
             self.axis_router.enabled_axes(), self.authored_routing_mode.get(), selections)
         save_settings(values)
 
-    def _director_profile_snapshot(self, kind: str) -> dict:
+    def _director_profile_fields(self, kind: str) -> tuple:
         if kind == "texture":
-            fields = self.TEXTURE_PROFILE_FIELDS
-        elif kind == "variation":
-            fields = self.VARIATION_PROFILE_FIELDS
-        elif kind == "top_focus":
-            fields = self.TOP_FOCUS_PROFILE_FIELDS
-        elif kind == "bottom_focus":
-            fields = self.BOTTOM_FOCUS_PROFILE_FIELDS
-        else:
-            raise ValueError("unknown Director profile kind")
-        return {name: getattr(self, name).get() for name in fields}
+            return self.TEXTURE_PROFILE_FIELDS
+        if kind == "variation":
+            return self.VARIATION_PROFILE_FIELDS
+        if kind == "top_focus":
+            return self.TOP_FOCUS_PROFILE_FIELDS
+        if kind == "bottom_focus":
+            return self.BOTTOM_FOCUS_PROFILE_FIELDS
+        raise ValueError("unknown Director profile kind")
+
+    def _director_profile_snapshot(self, kind: str) -> dict:
+        return {name: getattr(self, name).get() for name in self._director_profile_fields(kind)}
 
     def _director_profile_matches(self, kind: str, profile: dict) -> bool:
         current = self._director_profile_snapshot(kind)
         for name, expected in profile.items():
+            if name not in current:
+                continue  # saved by an older build under another kind (e.g. reversal in Texture)
             actual = current.get(name)
             if isinstance(actual, (int, float)) and not isinstance(actual, bool):
                 try:
@@ -3537,6 +3634,12 @@ class VectorApp:
             profiles, names = self._director_bottom_focus_profiles, self.BOTTOM_FOCUS_PROFILE_NAMES
         else:
             return "Custom"
+        # The label last applied or captured wins while it still matches: two saved presets can
+        # be identical, and the first match (Still before Wild) is not what was asked for.
+        selected = getattr(self, f"director_{kind}").get()
+        profile = profiles.get(selected)
+        if profile and self._director_profile_matches(kind, profile):
+            return selected
         for label in names:
             profile = profiles.get(label)
             if profile and self._director_profile_matches(kind, profile):
@@ -3586,8 +3689,9 @@ class VectorApp:
         profile = profiles.get(label)
         if not profile:
             return
+        owned = set(self._director_profile_fields(kind))
         for name, value in profile.items():
-            if hasattr(self, name):
+            if name in owned:  # an older preset may hold another kind's fields
                 getattr(self, name).set(value)
         if kind == "texture":
             self.director_texture.set(label)
@@ -3762,6 +3866,11 @@ class VectorApp:
         ttk.Spinbox(body, from_=1, to=100, increment=1, width=7,
                     textvariable=self.spatial_gain_ramp_percent_per_second).grid(row=row, column=1, sticky="w")
         ttk.Label(body, text="Default 20 percentage points/s", foreground="#555").grid(row=row, column=2, columnspan=2, sticky="w")
+        row += 1
+        ttk.Checkbutton(body, text="Gwendolyn level ±15%", variable=self.gwendolyn_level_band,
+                        command=self._gwendolyn_level_band_changed).grid(row=row, column=0, columnspan=2, sticky="w")
+        ttk.Label(body, textvariable=self.gwendolyn_band_status, foreground="#555").grid(
+            row=row, column=2, columnspan=2, sticky="w")
         row += 1
         ttk.Separator(body, orient="horizontal").grid(row=row, column=0, columnspan=4, sticky="ew", pady=10)
         row += 1
@@ -4032,6 +4141,7 @@ class VectorApp:
                 self.input_pipeline.receive_authored(value, interval_ms, now)
                 self.vacuglide_control.motion.receive(value, interval_ms, now)
                 self._handy_l0_seen = now
+                self.handy_live.receive(value, interval_ms, now)
 
     def _receive_generated_l0(self, value: float, interval_ms: int = 0,
                               received_at: float | None = None) -> None:
@@ -4048,6 +4158,7 @@ class VectorApp:
             self._input_ready = True
 
     def neutral(self) -> None:
+        VectorApp._reset_gwendolyn_band(self, "neutral")
         self.passage.reset()
         self.event_engine.clear_triggers()
         self.apply_config()
@@ -4076,8 +4187,8 @@ class VectorApp:
             max_age_seconds=2.0)
 
     def resume(self) -> None:
-        self.pressure_control.target()
-        if self.pressure_control.fault:
+        self.output_control.target()
+        if self.output_control.fault:
             return
         if not self.apply_config():
             return  # Never start output on settings the user was told are invalid.
@@ -4087,6 +4198,7 @@ class VectorApp:
             self.engine.resume()
 
     def stop(self) -> None:
+        VectorApp._reset_gwendolyn_band(self, "stop")
         desk = getattr(self, "output_desk", None)
         if desk is not None:
             desk.cancel_pending()
@@ -4137,11 +4249,11 @@ class VectorApp:
             self.root.after(100, self._refresh)
 
     def _refresh_once(self) -> None:
-        self.pressure_control.target()
-        if self.pressure_control.fault and not self._pressure_fault_seen:
+        self.output_control.target()
+        if self.output_control.fault and not self._pressure_fault_seen:
             self._pressure_fault_seen = True
             self.stop()
-        elif not self.pressure_control.fault:
+        elif not self.output_control.fault:
             self._pressure_fault_seen = False
         # Worker status callbacks must never wait for Tk while holding a socket lock.
         while True:
@@ -4485,6 +4597,7 @@ class VectorApp:
         self.xinput.close()
         self.engine.close()
         self.pressure_control.close()
+        self.pawprints.close()
         self.listener.stop()
         self.restim_sender.close()
         self.prostate_sender.close()

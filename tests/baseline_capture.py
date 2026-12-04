@@ -114,7 +114,8 @@ def capture(root_path, worker_check=False, extended=False):
        app.send_frequency.set(False); app.send_pulse_width.set(False)
       if variant=='pressure':
        app.pressure_control.sensor.snapshot=lambda:dict(fresh=True,pressure_kpa=23.)
-       app.pressure_control.configure(app.pressure_control.settings,True)
+       from vector1a.pressure_control import DEFAULTS  # fixed A/B baseline, not the saved file
+       app.pressure_control.configure(dict(DEFAULTS),True)
        app.pressure_control.current=.8
       if worker_check:
        from dataclasses import FrozenInstanceError, fields

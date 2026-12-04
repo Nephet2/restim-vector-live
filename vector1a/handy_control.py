@@ -39,6 +39,10 @@ class HandyControl:
         self._follow_clock = None
         self.follow_clock_error = 0.
         self._waiting = False
+        # Optional Civet stroke narrowing (PressureControl): stroke_advance(now),
+        # stroke_factor(delta) and stroke_revision(). The operator's low/high
+        # are never rewritten; only the commanded range is narrowed.
+        self.stroke_control = None
 
     @property
     def running(self):
@@ -115,8 +119,17 @@ class HandyControl:
             elif resume:
                 self._resume_pending = True
 
+    def stroke_fault(self):
+        stroke = self.stroke_control
+        if stroke is None or not getattr(stroke, "stroke_enabled", False):
+            return ""
+        return getattr(stroke, "fault", "")
+
     def start(self, preview=False):
         self._resume_pending = False
+        if not preview and self.stroke_fault():
+            raise ValueError("Civet or Pawprints stroke control has a fault. Switch it off and Apply in its window, "
+                             "reconnect, then re-enable before starting the Handy.")
         if self.running:
             self.pause()
         if not preview:
@@ -168,13 +181,38 @@ class HandyControl:
             pos %= self.script.duration
         return self.script.sample(min(self.script.duration, max(0, pos)), gradient=self.gradient)
 
+    def stroke_factor(self, delta=0):
+        stroke = self.stroke_control
+        if stroke is None:
+            return 1.
+        factor = stroke.stroke_factor(delta)
+        return max(0., min(1., factor)) if isfinite(factor) else 1.
+
+    def effective_range(self, delta=0):
+        """Commanded low/high after any Civet narrowing about the range centre."""
+        factor = self.stroke_factor(delta)
+        if factor >= 1:
+            return self.low, self.high
+        centre, half = (self.low + self.high) / 2, (self.high - self.low) / 2 * factor
+        return centre - half, centre + half
+
     def sample(self, delta=0):
         raw = self._raw(delta)
         if raw is None or not isfinite(raw):
             return None
         if self.invert:
             raw = 1 - raw
-        return (self.low + (self.high - self.low) * max(0, min(1, raw))) / 100
+        low, high = self.effective_range(delta)
+        return (low + (high - low) * max(0, min(1, raw))) / 100
+
+    def horizon(self):
+        """Seconds of motion actually known ahead of now (live sources only)."""
+        frame = self._follow if self.mode == "follow" else None
+        known = frame.get("known_until") if frame else None
+        if known is None:
+            return None
+        rate = frame.get("rate", 1) * self.tempo
+        return max(0., (known - self._follow_script - self.offset) / rate - .05)
 
     def breakpoints(self, start, end):
         if self.mode == "manual":
@@ -194,17 +232,26 @@ class HandyControl:
 
     def tick(self, send_output=True):
         now = self.clock()
+        if self.stroke_control is not None:
+            self.stroke_control.stroke_advance(now)
         self.output.poll()
         if self._resume_pending:
             if self.output.error or not self.output.connected:
                 self._resume_pending = False
                 self.detail = self.output.error or "Disconnected"
+            elif self.stroke_fault():
+                self._resume_pending = False
+                self.detail = "Stopped: Civet readings stale"
             elif not self.output.pending:
                 self.start()
             else:
                 self._last = now
                 return
         dt, self._last = max(0, now - self._last), now
+        if self.playing and self.stroke_fault():
+            self.pause()
+            self.detail = "Stopped: Civet readings stale"
+            return
         if self.playing and (self.output.error or not self.output.connected):
             self.pause()
             self.detail = self.output.error or "Disconnected"
@@ -294,10 +341,17 @@ class HandyControl:
                         self.history.append((stamp, target))
         if self.playing and send_output:
             if self.native_manual:
-                self.output.manual(self.low, self.high, self.manual_speed, self.tempo, now)
+                low, high = self.effective_range()
+                if (low, high) != (self.low, self.high):
+                    # Native HAMP takes one request per change: whole-percent
+                    # steps keep a ramp from flooding the cloud.
+                    low, high = round(low), round(high)
+                self.output.manual(low, high, self.manual_speed, self.tempo, now)
             else:
+                stroke = self.stroke_control.stroke_revision() if self.stroke_control is not None else None
                 revision = (self.mode, self.low, self.high, self.tempo, self.cycles, self.loop,
                             self.invert, self.offset, self.gradient,
-                            self._follow.get("rate", 1) if self.mode == "follow" and self._follow else 1)
+                            self._follow.get("rate", 1) if self.mode == "follow" and self._follow else 1,
+                            stroke)
                 self.output.stream(lambda delta: self.sample(delta) if self.sample(delta) is not None else value,
-                                   now, revision=revision, breakpoints=self.breakpoints)
+                                   now, revision=revision, breakpoints=self.breakpoints, horizon=self.horizon())

@@ -14,6 +14,8 @@ backups/
 .codex-backups/
 settings-howl.json
 vector1a/civet-pressure.json
+vector1a/pawprints-curves.json
+vector1a/pawprints-motion.json
 
 dist-exe/
 

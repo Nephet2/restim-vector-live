@@ -34,7 +34,7 @@ def main():
         path = Path(name)
         if path.is_absolute() or '..' in path.parts or any(part in {'profile','backups','__pycache__'} for part in path.parts):
             raise SystemExit('Private or unexpected tracked path: ' + name)
-        if path.suffix.lower() in {'.exe','.pyc','.pyd','.dll'} or path.name in {'settings.json','civet-pressure.json'}:
+        if path.suffix.lower() in {'.exe','.pyc','.pyd','.dll'} or path.name in {'settings.json','civet-pressure.json','pawprints-curves.json','pawprints-motion.json'}:
             raise SystemExit('Unexpected tracked runtime/settings file: ' + name)
         data=(root/path).read_bytes()
         try:data=data.decode('utf-8').replace('\r\n','\n').encode('utf-8')

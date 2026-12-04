@@ -67,3 +67,39 @@ The operator compared against Handyverse's synchronization test and observed eff
 Vector formerly discarded its prepared-session flag on every start and repeated mode/setup and potentially multi-batch prefill. A confirmed HSP stop now preserves that prepared state. Restart on the same known HSP connection sends one atomic replacement-and-play command, using the same bounded edit planning as live range changes. It generates fresh targets and a fresh server-clock anchor rather than replaying stale queued motion after a long pause. New connections, command failures, or a switch to native HAMP invalidate this reuse. First-time setup/preparation remains separate. Reconnect Vector after using Handyverse or another controller, since an external controller may change the device's mode or session.
 
 New regressions verify one play request with no mode/setup/prefill on a dense warm restart, and verify HAMP mode forces proper timed setup. All 60 Handy checks pass; the startup/shutdown smoke check passes. Physical warm-restart latency has not yet been measured after this change, and no claim of parity with Handyverse is made.
+
+## Civet stroke reduction (2026-12-02)
+
+The Civet pressure window can narrow the commanded stroke about its centre when
+pressure reaches B and restore it at A. See CIVET_PRESSURE.md. The range sliders
+keep the operator's values; the range label and chart show the narrowed range.
+
+## Stale cloud connection fix (2026-12-02)
+
+Operator diagnostics showed `PUT /mode {"mode": 4}` failing with "Handy connection
+timed out or is unavailable" when Start was pressed, before any stream points were
+sent. Vector reuses one HTTPS connection; cloud front ends close idle keep-alive
+sockets, and the next request on one fails. Vector now opens a new connection after
+4 s idle, and retries GET requests and the mode-4 / hsp/setup preparation once on a
+new connection. Motion and stop requests are still never replayed. Diagnostics now
+records the failure type and elapsed time ("Network failure ... after N ms").
+Tests: tests/test_handy_connection.py. Real-cloud behaviour still needs operator retest.
+
+## Follow source: MFP live L0 + look-ahead (2026-12-02)
+
+Handy window → **Follow source**:
+- **MFP live L0 + look-ahead**: the Handy plays MultiFunPlayer's L0 with the
+  same delay Vector uses for Restim (Motion panel → Look-ahead / delay). Run MFP
+  with a matching negative video offset (e.g. -3 s with a 3.0 s look-ahead), so
+  Handy, Restim and the video line up. MFP keeps driving Restim unchanged.
+  Planning is limited to motion that has already arrived; keep the look-ahead
+  comfortably above the cloud round trip (≈0.9 s here: 3 s is fine, under ~2 s
+  risks "buffer ran dry"). Keep Tempo at 1×. Offset (s) still nudges timing.
+  If MFP stops sending for 1.5 s (pause), the Handy stops and resumes when L0 returns.
+  Ignored while a direct player (MPC-HC/HereSphere/DeoVR input) drives Vector.
+- **Video clock (MPC / direct player)**: the previous behaviour.
+The choice is saved in profile/Vector1A/handy-follow.json. Civet stroke reduction
+and the range sliders apply to both sources.
+Tests: tests/test_handy_live.py (sent points match MFP L0 one look-ahead earlier
+within 3%; short look-ahead never plans beyond arrived data). Hardware untested.
+Pre-change copies: backups/mfp-follow-20261202.

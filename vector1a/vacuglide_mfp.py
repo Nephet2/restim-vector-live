@@ -14,6 +14,10 @@ class TimedL0:
     MIN_SPEED_WINDOW = 0.2
     MAX_SPEED_WINDOW = 3.0
     DEFAULT_SPEED_WINDOW = 0.6
+    # "Full speed at": a full 0-100 L0 stroke this fast counts as 100% (2026-12-04 setting).
+    MIN_FULL_SPEED = 0.1
+    MAX_FULL_SPEED = 1.0
+    DEFAULT_FULL_SPEED = 1 / 6
 
     def __init__(self):
         self._lock = Lock()
@@ -21,6 +25,7 @@ class TimedL0:
         self._previous = None
         self._segments = deque(maxlen=1024)
         self._speed_window = self.DEFAULT_SPEED_WINDOW
+        self._full_speed = self.DEFAULT_FULL_SPEED
         self._last_packet = None
         self._last_timed_packet = None
 
@@ -34,6 +39,17 @@ class TimedL0:
             raise ValueError("Funscript averaging must be between 0.2 and 3.0 seconds.")
         with self._lock:
             self._speed_window = seconds
+
+    @property
+    def full_speed_seconds(self):
+        with self._lock:
+            return self._full_speed
+
+    def set_full_speed(self, seconds):
+        if not isfinite(seconds) or not self.MIN_FULL_SPEED <= seconds <= self.MAX_FULL_SPEED:
+            raise ValueError("Full speed must be a full stroke in 0.1 to 1.0 seconds.")
+        with self._lock:
+            self._full_speed = seconds
 
     def accept(self, enabled):
         with self._lock:
@@ -56,8 +72,8 @@ class TimedL0:
             if previous is None or interval_ms <= 0:
                 return
             seconds = interval_ms / 1000
-            # A full-scale L0 move in 1/6 s is the manufacturer's 100% velocity.
-            level = min(1.0, abs(value - previous) / seconds / 6)
+            # A full-scale L0 move in full_speed seconds is 100% (default 1/6 s, the manufacturer's 100% velocity).
+            level = min(1.0, abs(value - previous) / seconds * self._full_speed)
             # Repeated holds must not keep the motor alive or force a stop between moves.
             if level == 0:
                 return

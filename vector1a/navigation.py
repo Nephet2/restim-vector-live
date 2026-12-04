@@ -28,7 +28,8 @@ def build_navigation(app):
     controls.grid(row=0, column=0, sticky='ew')
     ttk.Label(controls, text='Vector Live', font=('TkDefaultFont', 11, 'bold')).pack(side='left', padx=(0,16))
     for label, action in (('Resume ReStim',app.resume),('Neutral ReStim',app.neutral),('Stop all',app.stop),
-                          ('Pressure',lambda:app.pressure_control.show(app.root,app.stop))):
+                          ('Pressure',lambda:app.pressure_control.show(app.root,app.stop)),
+                          ('Pawprints',lambda:app.pawprints.show(app.root))):
         ttk.Button(controls,text=label,command=action).pack(side='left',padx=(0,6))
     ttk.Label(controls,textvariable=app.director_status,width=24,anchor='e').pack(side='right')
 

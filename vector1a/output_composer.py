@@ -10,6 +10,7 @@ from .engine import OutputSample
 from .motion import MotionMode
 from .output_config import OutputConfig
 from .output_ranges import match_volume_response
+from .gwendolyn_band import apply_band
 from .custom_spatial import evaluate_curves
 from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED
@@ -31,8 +32,9 @@ class CompositionResult:
     gain_displays: tuple[str, str]
 
 class OutputComposer:
-    def __init__(self, engine, axis_router, event_engine, top_gain, bottom_gain, bottom_focus):
+    def __init__(self, engine, axis_router, event_engine, top_gain, bottom_gain, bottom_focus, band=None):
         self.passage = None
+        self.band = band  # Gwendolyn level band (alpha95); None or off: output unchanged
         self._pulse_damping_state = None
         self.applied_motion_mode = None
         self._keyframe_arc_applied = False
@@ -436,6 +438,17 @@ class OutputComposer:
             if authored_overrides and "V0" in authored_overrides:
                 authored_overrides = dict(authored_overrides)
                 authored_overrides["V0"] = min(1.0, authored_overrides["V0"] * primary_factor)
+        if self.band is not None:
+            # Gwendolyn level band (alpha95): last multiplier, relative to what Vector would send now
+            # (after spatial gain, events, passages and an authored V0); before the zero-volume mute.
+            authored_v0 = authored_overrides.get("V0") if authored_overrides else None
+            primary_volume, bottom_volume, authored_v0 = apply_band(
+                self.band, primary_volume, bottom_volume, authored_v0, now=time.monotonic(),
+                ramp_per_second=config.spatial_gain_ramp_percent_per_second / 100.0,
+                base_muted=config.volume <= 0.0)
+            if authored_v0 is not None:
+                authored_overrides = dict(authored_overrides)
+                authored_overrides["V0"] = authored_v0
         if config.volume <= 0.0:
             # Zero Base volume mutes both generated outputs.  Queued samples were
             # scaled by the earlier Base volume, and dividing them by zero above

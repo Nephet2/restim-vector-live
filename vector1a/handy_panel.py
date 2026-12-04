@@ -217,6 +217,16 @@ class HandyPanel:
                 command=lambda: self.act(lambda: self.control.select(self.mode.get()))).pack(side="left", padx=(0, 15))
         ttk.Checkbutton(row, text="Loop library script", variable=self.loop,
                         command=lambda: self.settings_changed("loop")).pack(side="right")
+        source = getattr(self.app, "handy_follow_source", None)
+        if source is not None:
+            from .handy_live import LABEL as LIVE, VIDEO_CLOCK
+            row = ttk.Frame(panel)
+            row.pack(fill="x", pady=(6, 0))
+            ttk.Label(row, text="Follow source").pack(side="left")
+            ttk.Combobox(row, textvariable=source, values=(LIVE, VIDEO_CLOCK), state="readonly",
+                         width=36).pack(side="left", padx=8)
+            ttk.Label(row, text="MFP live uses Vector's Look-ahead / delay (Motion panel); keep Tempo at 1×.",
+                      foreground="#666").pack(side="left")
         row = ttk.Frame(panel)
         row.pack(fill="x", pady=7)
         self.play_button = ttk.Button(row, text="Start / Resume", command=lambda: self.act(self.toggle))
@@ -237,7 +247,7 @@ class HandyPanel:
         ttk.Label(row, text="Stroke range", width=15).pack(side="left")
         self.range_control = RangeControl(row, self.low, self.high, self.settings_changed)
         self.range_control.pack(side="left", fill="x", expand=True)
-        ttk.Label(row, textvariable=self.range_label, width=15, anchor="e").pack(side="left", padx=5)
+        ttk.Label(row, textvariable=self.range_label, width=24, anchor="e").pack(side="left", padx=5)
         row = ttk.Frame(panel)
         row.pack(fill="x", pady=4)
         self.rate_title = ttk.Label(row, text="Manual speed", width=20)
@@ -418,7 +428,8 @@ class HandyPanel:
         left, right, top, bottom = 44, width - 18, 22, height - 28
         def y(x):
             return bottom - x * (bottom - top)
-        c.create_rectangle(left, y(control.high / 100), right, y(control.low / 100), fill="#183849", outline="")
+        low, high = control.effective_range()
+        c.create_rectangle(left, y(high / 100), right, y(low / 100), fill="#183849", outline="")
         for level in (0, .25, .5, .75, 1):
             c.create_line(left, y(level), right, y(level), fill="#2a414e")
             c.create_text(left - 7, y(level), text=f"{level * 100:g}", fill="#9db1bc", anchor="e")
@@ -427,7 +438,7 @@ class HandyPanel:
             c.create_text((left + right) / 2, (top + bottom) / 2 - 16,
                           text=f"Native speed {speed:.0f}%", fill="#53d9bb", font=("TkDefaultFont", 18))
             c.create_text((left + right) / 2, (top + bottom) / 2 + 14,
-                          text=f"Commanded range {control.low:.0f}–{control.high:.0f}%", fill="#9db1bc")
+                          text=f"Commanded range {low:.0f}–{high:.0f}%", fill="#9db1bc")
             c.create_text(left, height - 10, text="HAMP provides no position/phase telemetry; cycle rate is not measured",
                           fill="#9db1bc", anchor="w")
         elif control.mode == "script":
@@ -436,7 +447,7 @@ class HandyPanel:
                 position = control.script.sample(control.script.duration * i / 500, gradient=control.gradient)
                 if control.invert:
                     position = 1 - position
-                value = (control.low + (control.high - control.low) * position) / 100
+                value = (low + (high - low) * position) / 100
                 points.extend((left + (right - left) * i / 500, y(value)))
             c.create_line(*points, fill="#68b7df", width=1.5)
             x = left + (right - left) * min(1, control.position / control.script.duration)
@@ -489,12 +500,16 @@ class HandyPanel:
             self.rate_scale.configure(from_=0 if native_slider else .05, to=100 if native_slider else 3,
                                       variable=self.manual_speed if native_slider else self.cycles)
             self.rate_title.configure(text="Manual speed" if native_slider else "Manual stroke rate")
-        self.range_label.set(f"{self.control.low:.0f}–{self.control.high:.0f}%")
+        low, high = self.control.effective_range()
+        if (low, high) != (self.control.low, self.control.high):
+            self.range_label.set(f"{self.control.low:.0f}–{self.control.high:.0f}% → Civet {low:.0f}–{high:.0f}%")
+        else:
+            self.range_label.set(f"{self.control.low:.0f}–{self.control.high:.0f}%")
         limits = getattr(self.output.api, "global_stroke", None)
         if limits:
             a, b = limits["min"], limits["max"]
-            lo = a + (b - a) * self.control.low / 100
-            hi = a + (b - a) * self.control.high / 100
+            lo = a + (b - a) * low / 100
+            hi = a + (b - a) * high / 100
             self.device_limit_label.set(f"Device limits {a:g}–{b:g}% · effective requested range {lo:.1f}–{hi:.1f}%")
         for button in (self.limit_read, self.limit_reset):
             button.state(["!disabled" if self.output.connected and not self.output.active

@@ -2,8 +2,10 @@
 from bisect import bisect_right
 from collections import deque
 from concurrent.futures import Future
+import json
 from math import isfinite
 from time import monotonic
+from pathlib import Path
 from uuid import uuid4
 
 from .settings import settings_path
@@ -28,6 +30,8 @@ class VacuGlideControl:
     def __init__(self, output, transport, clock=monotonic):
         self.output = output
         self.transport = transport
+        self.pressure_control = None  # set by the app: Civet VacuGlide speed curve
+        self.civet_factor = 1.0
         self._mapped_intensity = None
         self.clock = clock
         self.motion = TimedL0()
@@ -55,7 +59,7 @@ class VacuGlideControl:
         self._slew = False
         self._next_update = 0.0
         self._last_sent = 0.0
-        self._last_applied_trim = self.trim
+        self._last_applied_trim = (self.trim, 1.0)
         self._resume_after = -1
         self._script_resume = (None, 0)
         self._seeked_while_paused = False
@@ -382,10 +386,11 @@ class VacuGlideControl:
         peak = min(cap, self.trim)
         envelope = ((transport.get("l0") if self.mapped_source else self.motion.level(now))
                     if transport is not None and transport["playing"] else None)
+        civet = self._civet()   # the Civet VacuGlide curve cuts every source alike
         targets = {
-            "script": self._script_target(preview, position, peak),
-            "mfp": self._mfp_target(envelope, peak),
-            "manual": min(cap, self.manual_speed),
+            "script": self._script_target(preview, position, peak) * civet,
+            "mfp": self._mfp_target(envelope, peak) * civet,
+            "manual": min(cap, self.manual_speed) * civet,
         }
         selected = "mfp" if self.mode == "blend" else self.mode
         if self.playing and self.mode in MFP_MODES and envelope in (None, 0.0) and now < self._handoff_until:
@@ -396,10 +401,12 @@ class VacuGlideControl:
                 "targets_percent": {source: round(speed, 1) for source, speed in targets.items()},
                 "script_position_ms": position if preview is not None else None,
                 "mfp_averaging_seconds": self.motion.speed_window,
+                "mfp_full_speed_seconds": self.motion.full_speed_seconds,
                 "manual_speed_percent": self.manual_speed,
                 "script_id": self.selected_script_id,
                 "timed_pause_active": self.timed_pause_active,
                 "trim_percent": self.trim,
+                "civet_factor": round(civet, 3),
                 "effective_trim_percent": peak,
                 "mfp_motion_ready": self._mfp_ready(),
                 "script_trial_seconds_remaining": (None if self._trial_deadline is None else
@@ -591,6 +598,7 @@ class VacuGlideControl:
                 if start <= self._resume_after:
                     minus = plus = False
         peak = min(cap, self.trim)
+        civet = self._civet()
         if self.mode == "script":
             target = self._script_target(self.preview, self.position_ms, peak)
         elif self.mode == "manual":
@@ -598,11 +606,46 @@ class VacuGlideControl:
         elif not media_playing or peak == 0:
             target = 0
         elif not self.envelope and now < self._handoff_until:
-            target = state["confirmed_speed_percent"] or self._last_sent
+            # Holding the speed already sent: it already carries the Civet factor.
+            target = (state["confirmed_speed_percent"] or self._last_sent) if civet else 0
+            civet = 1.0
         else:
             target = self._mfp_target(self.envelope, peak)
+        target *= civet
         valve = "minus" if minus else "plus" if plus else None
         return target, valve if target > 0 else None
+
+    def follow_settings_path(self):
+        return settings_path().parent / "vacuglide-follow.json"
+
+    def load_follow_settings(self, path=None):
+        """Funscript averaging and "full speed at"; a missing or bad value keeps its default."""
+        try:
+            data = json.loads(Path(path or self.follow_settings_path()).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        for key, setter in (("averaging_seconds", self.motion.set_speed_window),
+                            ("full_speed_seconds", self.motion.set_full_speed)):
+            try:
+                setter(float(data[key]))
+            except (KeyError, TypeError, ValueError):
+                pass
+
+    def save_follow_settings(self, path=None):
+        data = {"averaging_seconds": self.motion.speed_window, "full_speed_seconds": self.motion.full_speed_seconds}
+        try:
+            Path(path or self.follow_settings_path()).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _civet(self):
+        """Civet VacuGlide curve factor (1 when it is off or not attached)."""
+        pressure = self.pressure_control
+        factor = 1.0 if pressure is None else pressure.glide_factor()
+        self.civet_factor = max(0.0, min(1.0, factor)) if isfinite(factor) else 0.0
+        return self.civet_factor
 
     def _valve_target(self, now, scripted, valves):
         if self.playing and self._auto_at is not None and now >= self._auto_at:
@@ -697,10 +740,12 @@ class VacuGlideControl:
                     if speed == desired and not (self.mode in MFP_MODES and not self.envelope
                                                  and now < self._handoff_until):
                         self._slew = False
-                unchanged_trim = self._last_applied_trim == self.trim
+                # A Civet curve change counts like a trim change: the Funscript dead band must not swallow it.
+                applied = (self.trim, round(self.civet_factor, 3))
+                unchanged_trim = self._last_applied_trim == applied
                 minimum_change = (self.MOTION_DEADBAND
                                   if self.mode in MFP_MODES and not self._slew and unchanged_trim else 0)
-                self._last_applied_trim = self.trim
+                self._last_applied_trim = applied
                 if not running or (speed != self._last_sent and abs(speed - self._last_sent) >= minimum_change):
                     self._pending = ("speed", self.output.command("speed" if running else "start", speed,
                                                                   timeline=self._lease))
@@ -725,6 +770,8 @@ class VacuGlideControl:
                 return f"Timed pause | {left:.0f} s left | Confirmed {actual}"
             return f"{self.source_name} | {self.detail} | {state['state']} | Confirmed {actual}"
         line = f"{MODES[self.mode]} | Target {self.target:.1f}% | Confirmed {actual}"
+        if self.civet_factor < 1:
+            line += f" | Civet {self.civet_factor:.0%}"
         if self.mode in MFP_MODES:
             age, timed = self.motion.packet_status(self.clock())
             envelope = "--" if self.envelope is None else f"{self.envelope:.0%}"

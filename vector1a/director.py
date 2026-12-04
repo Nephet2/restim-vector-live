@@ -108,7 +108,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "/v1/semantic/texture", "/v1/semantic/primary-spatial",
                 "/v1/semantic/secondary-spatial", "/v1/semantic/variation",
                 "/v1/semantic/top-focus", "/v1/semantic/bottom-focus", "/v1/semantic/tempo",
-                "/v1/spatial-gain/top", "/v1/spatial-gain/bottom",
+                "/v1/spatial-gain/top", "/v1/spatial-gain/bottom", "/v1/director/level",
                 "/v1/motion-mode", "/v1/passage/sequence", "/v1/passage/sequence-preview",
                 "/v1/passage/plan", "/v1/passage/preview", "/v1/passage/hold",
                 "/v1/passage/resume", "/v1/passage/restore",

@@ -27,16 +27,10 @@ class SemanticCaptureTests(unittest.TestCase):
             "pulse_frequency_min": .31, "pulse_frequency_max": .68,
             "pulse_rise_min": .12, "pulse_rise_max": .43,
             "pulse_width_min": .26, "pulse_width_max": .79,
-            "four_phase_reversal_window": .35, "four_phase_reversal_strength": .25,
             "motion_rising_volume_multiplier": .83, "motion_falling_volume_multiplier": .96,
         }
         for name, value in expected.items():
             getattr(app, name).set(value)
-        for name in ("four_phase_reversal_emphasis", "four_phase_stroke_phase_texture"):
-            variable = getattr(app, name)
-            variable.set(False)
-            self.checkbox(variable).invoke()
-            expected[name] = True
         app._capture_director_profile("texture", "Smooth")
         captured = app._director_texture_profiles["Smooth"]
         for name, value in expected.items():
@@ -57,13 +51,14 @@ class SemanticCaptureTests(unittest.TestCase):
         self.assertEqual(app._active_director_profile("texture"), "Smooth")
         app.frequency_min.set(.24)
         self.assertEqual(app._active_director_profile("texture"), "Custom")
-        # False checkboxes must also be captured and restored explicitly.
+        # False checkboxes must also be captured and restored explicitly (Variation owns them).
         for name in ("four_phase_reversal_emphasis", "four_phase_stroke_phase_texture"):
+            getattr(app, name).set(True)
             self.checkbox(getattr(app, name)).invoke()
-        app._capture_director_profile("texture", "Rough")
+        app._capture_director_profile("variation", "Still")
         app.four_phase_reversal_emphasis.set(True)
         app.four_phase_stroke_phase_texture.set(True)
-        app._apply_director_profile("texture", "Rough")
+        app._apply_director_profile("variation", "Still")
         self.assertFalse(app.four_phase_reversal_emphasis.get())
         self.assertFalse(app.four_phase_stroke_phase_texture.get())
 
@@ -76,11 +71,11 @@ class SemanticCaptureTests(unittest.TestCase):
         app._capture_director_profile("variation", "Lively")
         app.jitter_enabled.set(False)
         app.speed_linked_variation.set(False)
-        app.four_phase_reversal_emphasis.set(True)
+        app.frequency_min.set(.37)
         app._apply_director_profile("variation", "Lively")
         self.assertTrue(app.jitter_enabled.get())
         self.assertTrue(app.speed_linked_variation.get())
-        self.assertTrue(app.four_phase_reversal_emphasis.get())
+        self.assertEqual(app.frequency_min.get(), .37)  # a Texture control is left alone
 
     def test_old_sparse_texture_leaves_previously_uncaptured_values_alone(self):
         app = self.app
@@ -96,5 +91,3 @@ class SemanticCaptureTests(unittest.TestCase):
         self.assertEqual(app.motion_rising_volume_multiplier.get(), .89)
         self.assertEqual(app.motion_falling_volume_multiplier.get(), .93)
         self.assertEqual(app.pulse_width_min.get(), .32)
-        self.assertFalse(app.four_phase_reversal_emphasis.get())
-        self.assertTrue(app.four_phase_stroke_phase_texture.get())
