@@ -60,6 +60,9 @@ class OutputSample:
     keyframe_arc: tuple[float, float] | None = None
     shifted_primary_pulse: tuple[float, ...] | None = None
     primary_pulse_smoothed: tuple[bool, ...] = ()
+    # Prostate modes 1-4: (position 0-1, radius 0-0.5) for the Bottom Focus arc.
+    # None for the classic prostate path.
+    prostate_sweep: tuple[float, float] | None = None
     # Base volume that volume and volume_prostate were scaled by.  A sample can
     # be released after Base volume changes; the composer uses this to undo
     # the old scale instead of dividing by the new one.  None: unknown.
@@ -112,6 +115,11 @@ class VectorEngine:
         self.mode = MotionMode.CIRCULAR
         self.params = MotionParameters()
         self.calculator = MotionCalculator()
+        # Prostate motion: None = classic tear-shaped prostate path; a MotionMode
+        # uses the Primary geometry for that mode with its own direction state.
+        self.prostate_mode: MotionMode | None = None
+        self.prostate_calculator = MotionCalculator()
+        self.prostate_reverse = False   # Mirror L0 (x -> 1 - x) for the Prostate path only.
         self._lock = threading.RLock()
         now = clock()
         self._segment = SegmentState(0, now, now, 0.5, 0.5)
@@ -232,6 +240,8 @@ class VectorEngine:
                   prostate_volume_multiplier: float = 1.5,
                   prostate_rest_level: float = 0.7,
                   prostate_phase_degrees: float = 0.0,
+                  prostate_mode: MotionMode | None = None,
+                  prostate_reverse: bool = False,
                   jitter_enabled: bool = False, jitter_amplitude: float = 0.02,
                   jitter_cycle_seconds: float = 1.0,
                   speed_linked_variation: bool = True,
@@ -247,7 +257,12 @@ class VectorEngine:
         with self._lock:
             if parameter_curves is not None:
                 self.parameter_curves = validate_parameter_curves(parameter_curves)
-            mode_changed = mode != self.mode
+            prostate_mode = None if prostate_mode is None else MotionMode(prostate_mode)
+            prostate_reverse = bool(prostate_reverse)
+            mode_changed = (mode != self.mode or prostate_mode != self.prostate_mode
+                            or prostate_reverse != self.prostate_reverse)
+            self.prostate_mode = prostate_mode
+            self.prostate_reverse = prostate_reverse
             self.rate_hz = max(1, min(200, int(rate_hz)))
             self.lookahead_seconds = max(0.05, min(10.0, float(lookahead_seconds)))
             self.pulse_smoothing_seconds = max(0.0, min(20.0, float(pulse_smoothing_seconds)))
@@ -475,7 +490,13 @@ class VectorEngine:
                 )
                 sample = replace(sample, output_l0=position, speed_percent=speed,
                                  alpha=alpha, beta=beta)
-            if (not sample.prostate_bounds_known
+            if (self.prostate_mode == MotionMode.RESTIM_ORIGINAL
+                    and stroke.start_time <= sample.calculated_at <= stroke.end_time):
+                pa, pb, sweep = self._calculate_prostate_motion(
+                    stroke, sample.calculated_at, sample.variation_depth, spatial=False)
+                sample = replace(sample, alpha_prostate=pa, beta_prostate=pb,
+                                 prostate_sweep=sweep)
+            elif (self.prostate_mode is None and not sample.prostate_bounds_known
                     and stroke.start_time <= sample.calculated_at <= stroke.end_time):
                 pa, pb = self._calculate_prostate(
                     self._jitter_segment(
@@ -748,7 +769,14 @@ class VectorEngine:
             prostate_segment = self._jitter_segment(
                 self._modified_segment(self._stroke_for_time(scheduled_at), scheduled_at), variation_depth)
             known_bounds = self._known_stroke_bounds
-            if known_bounds is None:
+            prostate_sweep = None
+            if self.prostate_mode is not None:
+                # Primary geometry for the chosen mode; Mode 4 follows strokes.
+                alpha_prostate, beta_prostate, prostate_sweep = self._calculate_prostate_motion(
+                    self._stroke_for_time(scheduled_at)
+                    if self.prostate_mode == MotionMode.RESTIM_ORIGINAL else self._segment,
+                    scheduled_at, variation_depth)
+            elif known_bounds is None:
                 alpha_prostate, beta_prostate = self._calculate_prostate(
                     prostate_segment, scheduled_at)
             else:
@@ -773,6 +801,7 @@ class VectorEngine:
                  if self._completed_strokes else None),
                 keyframe_arc=self._keyframe_arc,
                 volume_scale=self.volume,
+                prostate_sweep=prostate_sweep,
             )
             heapq.heappush(self._queue, (sample.due_at, sample.sequence, sample))
             self._feed_envelopes(scheduled_at, sample)
@@ -1335,10 +1364,38 @@ class VectorEngine:
             scale_response(combined, self.pulse_width_min, self.pulse_width_max),
             self.pulse_width_min, self.pulse_width_max)
 
+    def _calculate_prostate_motion(self, segment: SegmentState, at_time: float,
+                                   variation_depth: float, *, spatial: bool = True
+                                   ) -> tuple[float, float, tuple[float, float]]:
+        """Prostate alpha/beta in a Primary mode, plus its Bottom Focus sweep.
+
+        Mode 4 repair at release passes spatial=False, as Primary's does.
+        """
+        if self.prostate_reverse:
+            segment = replace(segment, start_position=1.0 - segment.start_position,
+                              end_position=1.0 - segment.end_position)
+        segment = self._jitter_segment(self._modified_segment(segment, at_time), variation_depth)
+        if spatial:
+            alpha, beta, position, _ = self.prostate_calculator.calculate(
+                self.prostate_mode, segment, at_time, self.params,
+                self.spatial_curve, self.spatial_blend * variation_depth)
+        else:
+            alpha, beta, position, _ = self.prostate_calculator.calculate(
+                self.prostate_mode, segment, at_time, self.params)
+        if self.prostate_mode == MotionMode.RESTIM_ORIGINAL:
+            radius = abs(segment.end_position - segment.start_position) / 2.0
+        else:
+            radius = math.hypot(alpha - 0.5, beta - 0.5)
+        return alpha, beta, (min(1.0, max(0.0, position)), min(0.5, radius))
+
     def _calculate_prostate(self, stroke: SegmentState, at_time: float) -> tuple[float, float]:
-        # RFP tear-shaped prostate path is generated from inverted L0.
-        start = 1.0 - stroke.start_position
-        end = 1.0 - stroke.end_position
+        # RFP tear-shaped prostate path is generated from inverted L0;
+        # Reverse L0 direction uses L0 as it is.
+        if self.prostate_reverse:
+            start, end = stroke.start_position, stroke.end_position
+        else:
+            start = 1.0 - stroke.start_position
+            end = 1.0 - stroke.end_position
         progress = stroke.progress(at_time) + self.prostate_phase_degrees / 180.0
         # One source stroke is half of a reciprocating 360-degree cycle. Crossing
         # either endpoint therefore continues into the mirrored neighbouring

@@ -689,7 +689,9 @@
       "volume_ratio": "initial",
       "volume_response_max": "initial",
       "volume_response_min": "initial",
-      "volume_rest_level": "initial"
+      "volume_rest_level": "initial",
+      "prostate_mode": "initial",
+      "prostate_reverse": "initial"
     }
   },
   "empty": {
@@ -1138,7 +1140,9 @@
       "volume_ratio": "initial",
       "volume_response_max": "initial",
       "volume_response_min": "initial",
-      "volume_rest_level": "initial"
+      "volume_rest_level": "initial",
+      "prostate_mode": "initial",
+      "prostate_reverse": "initial"
     }
   },
   "explicit_over_legacy": {
@@ -1587,7 +1591,9 @@
       "volume_ratio": "initial",
       "volume_response_max": "initial",
       "volume_response_min": "initial",
-      "volume_rest_level": "initial"
+      "volume_rest_level": "initial",
+      "prostate_mode": "initial",
+      "prostate_reverse": "initial"
     }
   },
   "invalid_profiles": {
@@ -2038,7 +2044,9 @@
       "volume_ratio": "initial",
       "volume_response_max": "initial",
       "volume_response_min": "initial",
-      "volume_rest_level": "initial"
+      "volume_rest_level": "initial",
+      "prostate_mode": "initial",
+      "prostate_reverse": "initial"
     }
   },
   "legacy": {
@@ -2571,7 +2579,9 @@
       "volume_ratio": "initial",
       "volume_response_max": "initial",
       "volume_response_min": "initial",
-      "volume_rest_level": "initial"
+      "volume_rest_level": "initial",
+      "prostate_mode": "initial",
+      "prostate_reverse": "initial"
     }
   },
   "unknown_fields": {
@@ -3020,7 +3030,9 @@
       "volume_ratio": "initial",
       "volume_response_max": "initial",
       "volume_response_min": "initial",
-      "volume_rest_level": "initial"
+      "volume_rest_level": "initial",
+      "prostate_mode": "initial",
+      "prostate_reverse": "initial"
     }
   }
 }

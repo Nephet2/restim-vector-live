@@ -14,7 +14,7 @@ from .gwendolyn_band import apply_band
 from .custom_spatial import evaluate_curves
 from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED
-from .focus import apply_top_focus, apply_bottom_focus_window
+from .focus import apply_top_focus, apply_bottom_focus_arc, apply_bottom_focus_window
 from .spatial_gain import apply_gain
 from .fourphase import (ELECTRODE_ORDERS, adaptive_crossover_width, apply_group_delay,
                         depth_spread, directional_crossover_profile, map_electrode_order,
@@ -36,6 +36,7 @@ class OutputComposer:
         self.passage = None
         self.band = band  # Gwendolyn level band (alpha95); None or off: output unchanged
         self._pulse_damping_state = None
+        self._prostate_damping_state = None
         self.applied_motion_mode = None
         self._keyframe_arc_applied = False
         self._mode_from = None
@@ -72,15 +73,17 @@ class OutputComposer:
 
     def reset_pulse_damping(self) -> None:
         self._pulse_damping_state = None
+        self._prostate_damping_state = None
 
-    def _damp_primary_pulse(self, values, due_at, config, howl_pulse, smoothed_axes=()):
+    def _damp_primary_pulse(self, values, due_at, config, howl_pulse, smoothed_axes=(),
+                            state="_pulse_damping_state"):
         seconds = (config.frequency_damping, config.pulse_frequency_damping,
                    config.pulse_rise_damping, config.pulse_width_damping)
         if smoothed_axes:
             seconds = tuple(
                 0.0 if smoothed and not (howl_pulse and axis in (1, 3)) else tau
                 for axis, (smoothed, tau) in enumerate(zip(smoothed_axes, seconds)))
-        previous = self._pulse_damping_state
+        previous = getattr(self, state)
         if previous is not None and any(seconds):
             last_at, last_values = previous
             elapsed = due_at - last_at
@@ -96,8 +99,31 @@ class OutputComposer:
                         target = max(low, min(high, target))
                     damped.append(target)
                 values = tuple(damped)
-        self._pulse_damping_state = (due_at, values)
+        setattr(self, state, (due_at, values))
         return values
+
+    def _prostate_pulse(self, sample, config) -> tuple[float, float, float, float]:
+        """Prostate C0, P0, P3, P1 with Primary's smoothing, timing, envelopes and damping.
+
+        Prostate keeps its own baseline (timing variation leaves it on the
+        uncut pulse values) and never takes Howl pulse or event overrides; it
+        receives the same offset the engine's smoothing/timing/envelope stage
+        applied to Primary, then its own damping state with the same settings.
+        """
+        values = [sample.frequency,
+                  sample.pulse_frequency if sample.secondary_pulse_frequency is None
+                  else sample.secondary_pulse_frequency,
+                  sample.pulse_rise_time,
+                  sample.pulse_width if sample.secondary_pulse_width is None
+                  else sample.secondary_pulse_width]
+        if sample.shifted_primary_pulse is not None:
+            bounds = self.engine.pulse_command_ranges()
+            for axis, (shifted, raw, (low, high)) in enumerate(
+                    zip(sample.shifted_primary_pulse, sample.primary_pulse, bounds)):
+                values[axis] = max(low, min(high, values[axis] + shifted - raw))
+        return self._damp_primary_pulse(tuple(values), sample.due_at, config, False,
+                                        sample.primary_pulse_smoothed,
+                                        state="_prostate_damping_state")
 
     @property
     def effective_group_delay(self) -> float:
@@ -375,10 +401,18 @@ class OutputComposer:
                     authored_overrides[name] = value
             if "V0" in authored_overrides:
                 authored_overrides["V0"] = apply_gain(authored_overrides["V0"], top_gain)
-        focused_alpha_prostate = apply_bottom_focus_window(
-            sample.alpha_prostate,
-            self._bottom_focus_transition.window(now=sample.due_at),
-            strength=config.bottom_focus_strength)
+        if sample.prostate_sweep is not None:
+            # Prostate modes 1-4: the focus is a rim arc, not an Alpha band.
+            focused_alpha_prostate, focused_beta_prostate = apply_bottom_focus_arc(
+                sample.alpha_prostate, sample.beta_prostate, sample.prostate_sweep,
+                self._bottom_focus_transition.arc(now=sample.due_at),
+                strength=config.bottom_focus_strength)
+        else:
+            focused_alpha_prostate = apply_bottom_focus_window(
+                sample.alpha_prostate,
+                self._bottom_focus_transition.window(now=sample.due_at),
+                strength=config.bottom_focus_strength)
+            focused_beta_prostate = sample.beta_prostate
         prostate_volume = sample.volume_prostate
         if volume_scale > 0.0 and config.volume != volume_scale:
             # Prostate is its response x Base volume: apply the current Base volume.
@@ -461,12 +495,12 @@ class OutputComposer:
             primary_alpha, primary_beta, tuple(electrodes), primary_volume, primary_frequency,
             primary_pulse_frequency, primary_pulse_rise, primary_pulse_width)
         primary_overrides = dict(authored_overrides) if authored_overrides else None
+        prostate_frequency, prostate_pulse_frequency, prostate_pulse_rise, prostate_pulse_width = (
+            self._prostate_pulse(sample, config))
         prostate_args = (
-            focused_alpha_prostate, sample.beta_prostate, bottom_volume,
-            sample.frequency,
-            sample.pulse_frequency if sample.secondary_pulse_frequency is None else sample.secondary_pulse_frequency,
-            sample.pulse_width if sample.secondary_pulse_width is None else sample.secondary_pulse_width,
-            sample.pulse_rise_time)
+            focused_alpha_prostate, focused_beta_prostate, bottom_volume,
+            prostate_frequency, prostate_pulse_frequency, prostate_pulse_width,
+            prostate_pulse_rise)
         return CompositionResult(
             primary_args, MappingProxyType(primary_overrides) if primary_overrides else None,
             prostate_args, outgoing_volumes, spatial_output, gain_displays)

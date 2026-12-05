@@ -29,6 +29,35 @@ def numbered_mode_box(parent, variable, **kwargs):
     return box
 
 
+PROSTATE_CLASSIC = "Classic prostate"
+
+
+def prostate_mode_from_setting(value):
+    """Saved Prostate mode -> MotionMode, or None for the classic prostate path."""
+    try:
+        return MotionMode(value)
+    except ValueError:
+        return None
+
+
+def prostate_mode_box(parent, variable, **kwargs):
+    """Classic prostate plus the Primary Mode 1-4 names, saving the enum value."""
+    import tkinter as tk
+    from tkinter import ttk
+    labels = {PROSTATE_CLASSIC: PROSTATE_CLASSIC}
+    labels.update({mode.value: f'Mode {i} - {mode.value}' for i, mode in enumerate(MotionMode, 1)})
+    selected = tk.StringVar(parent, value=labels.get(variable.get(), PROSTATE_CLASSIC))
+    box = ttk.Combobox(parent, textvariable=selected, values=list(labels.values()),
+                       state='readonly', **kwargs)
+    reverse = {label: value for value, label in labels.items()}
+    box.bind('<<ComboboxSelected>>', lambda event: variable.set(reverse[selected.get()]))
+    token = variable.trace_add(
+        'write', lambda *args: selected.set(labels.get(variable.get(), PROSTATE_CLASSIC)))
+    box.bind('<Destroy>', lambda event: variable.trace_remove('write', token)
+             if event.widget is box else None)
+    return box
+
+
 @dataclass(frozen=True)
 class MotionParameters:
     min_distance_from_center: float = 0.1

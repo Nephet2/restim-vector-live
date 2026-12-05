@@ -21,7 +21,8 @@ from .motion_control import CombinedControl, MotionControl, PawprintsDrive
 from .custom_spatial import CurveEditor, make_preset, validate_curves, evaluate_curves, validate_profile, validated_profiles
 from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED, EventEngine
-from .motion import MotionMode, MotionParameters
+from .motion import (MotionMode, MotionParameters, PROSTATE_CLASSIC,
+                     prostate_mode_box, prostate_mode_from_setting)
 from .network import LatestFrameDispatcher, MFPListener, ReStimWebSocketClient
 from .connection_actions import ConnectionActions
 from .endpoints import validate_output_endpoints
@@ -319,7 +320,7 @@ class VectorApp:
         "jitter_enabled", "jitter_amplitude", "jitter_cycle_seconds",
         "speed_linked_variation", "variation_full_speed_percent", "variation_fade_seconds",
         "prostate_phase_step", "controller_enabled", "controller_fine_step", "minimum_radius",
-        "speed_threshold", "direction_probability", "mode", "direct_controller_enabled", "preserve_stroke_range",
+        "speed_threshold", "direction_probability", "mode", "prostate_mode", "prostate_reverse", "direct_controller_enabled", "preserve_stroke_range",
         "timing_variation_enabled", "timing_variation_style", "timing_variation_amount",
         "timing_variation_group_multiplier",
         "variety_enabled", "variety_frequency_cycle", "variety_pulse_frequency_cycle",
@@ -420,6 +421,9 @@ class VectorApp:
         self.prostate_rest_level = tk.DoubleVar(value=0.7)
         self.prostate_phase_degrees = tk.DoubleVar(value=0.0)
         self.prostate_phase_step = tk.DoubleVar(value=15.0)
+        self.prostate_mode = tk.StringVar(value=PROSTATE_CLASSIC)
+        self.prostate_mode_status = tk.StringVar(value="")
+        self.prostate_reverse = tk.BooleanVar(value=False)
         self.four_phase_return_depth = tk.DoubleVar(value=0.30)
         self.four_phase_invert = tk.BooleanVar(value=False)
         self.four_phase_volume_ceiling = tk.DoubleVar(value=0.85)
@@ -1128,6 +1132,17 @@ class VectorApp:
         ttk.Spinbox(prostate, from_=-90, to=90, increment=5,
                     textvariable=self.prostate_phase_degrees, width=7,
                     command=self.apply_config).grid(row=2, column=8)
+        ttk.Label(prostate, text="Prostate mode", width=18).grid(row=3, column=0, sticky="w",
+                                                                 pady=(6, 0))
+        prostate_box = prostate_mode_box(prostate, self.prostate_mode, width=40)
+        prostate_box.grid(row=3, column=1, columnspan=2, sticky="w", pady=(6, 0))
+        prostate_box.bind("<<ComboboxSelected>>", lambda _event: self.apply_config(), add='+')
+        ttk.Label(prostate, textvariable=self.prostate_mode_status).grid(
+            row=3, column=3, columnspan=6, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Checkbutton(prostate, text="Reverse L0 direction (Prostate only)",
+                        variable=self.prostate_reverse,
+                        command=self.apply_config).grid(row=4, column=1, columnspan=2,
+                                                        sticky="w", pady=(4, 0))
 
         four_phase = self._frame("Four-phase primary motion", 8, 0, 2)
         self.four_phase_bars, self.four_phase_values = [], []
@@ -2487,6 +2502,15 @@ class VectorApp:
                 self.timing_variation_style.get(),self.timing_variation_amount.get(),
                 self.timing_variation_group_multiplier.get())
             selected = MotionMode(self.mode.get())
+            prostate_mode = prostate_mode_from_setting(self.prostate_mode.get())
+            if prostate_mode is None:
+                self.prostate_mode.set(PROSTATE_CLASSIC)
+                self.prostate_mode_status.set(
+                    "Classic prostate path: arc, threshold and phase settings apply")
+            else:
+                self.prostate_mode_status.set(
+                    f"Primary-style {prostate_mode.value}: return arc, side arc, "
+                    "threshold and phase are not used")
             params = MotionParameters(self.minimum_radius.get(), self.speed_threshold.get(),
                                       self.direction_probability.get())
             pf_min, pf_max = self.pulse_frequency_min.get(), self.pulse_frequency_max.get()
@@ -2519,6 +2543,8 @@ class VectorApp:
                                   prostate_volume_multiplier=self.prostate_volume_multiplier.get(),
                                   prostate_rest_level=self.prostate_rest_level.get(),
                                   prostate_phase_degrees=self.prostate_phase_degrees.get(),
+                                  prostate_mode=prostate_mode,
+                                  prostate_reverse=self.prostate_reverse.get(),
                                   jitter_enabled=self.jitter_enabled.get(),
                                   jitter_amplitude=self.jitter_amplitude.get(),
                                   jitter_cycle_seconds=self.jitter_cycle_seconds.get(),
@@ -2895,7 +2921,10 @@ class VectorApp:
                 "routing_mode": routing,
                 "live_axes": live_axes,
             },
-            "motion_mode": {"requested": self.engine.mode.value, "applied": self.output_composer.applied_motion_mode,
+            "motion_mode": {"requested": self.engine.mode.value,
+                            "prostate": (self.engine.prostate_mode.value
+                                         if self.engine.prostate_mode is not None
+                                         else PROSTATE_CLASSIC), "applied": self.output_composer.applied_motion_mode,
                             "stroke_range":self.engine.range_preservation_snapshot(),
                             "timing_variation":self.engine.timing_variation_snapshot()},
             "passage": self.passage.snapshot(),
@@ -4480,7 +4509,7 @@ class VectorApp:
             "Pulse frequency": f"{diag.pulse_frequency:.3f} | range {pulse_min:.2f}-{pulse_max:.2f}",
             "Pulse rise time": f"{diag.pulse_rise_time:.3f} | range {rise_min:.2f}-{rise_max:.2f}",
             "Pulse width": f"{diag.pulse_width:.3f} | range {width_min:.2f}-{width_max:.2f}",
-            "Prostate controls": f"alpha {diag.alpha_prostate:.3f} beta {diag.beta_prostate:.3f} volume {diag.volume_prostate * 100:.0f}% | phase {self.prostate_phase_degrees.get():+.0f} degrees",
+            "Prostate controls": f"{self.prostate_mode.get()}{' | reversed' if self.prostate_reverse.get() else ''} | alpha {diag.alpha_prostate:.3f} beta {diag.beta_prostate:.3f} volume {diag.volume_prostate * 100:.0f}% | phase {self.prostate_phase_degrees.get():+.0f} degrees",
             "Four-phase primary motion": (
                 f"{sequence_status} | "
                 f"E1 {potentials[0]:.2f} E2 {potentials[1]:.2f} "
