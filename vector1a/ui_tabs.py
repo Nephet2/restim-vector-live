@@ -378,26 +378,26 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     pulse_card.columnconfigure(2, weight=1)
 
     header_specs = (
-        ("Channel & mix", "Shows each channel's musical role and live Primary / Secondary split."),
+        ("Channel", "Shows each channel's musical role and live Primary / Secondary split."),
         ("Send", None),
-        ("Range (0–1)", None),
+        ("Range", None),
         ("Min", None),
         ("Max", None),
-        ("Primary (base)", "Foundation driver for this channel. Tick Inv to invert (1 − x) for contrary motion."),
-        ("Secondary (variety)", "Accent/variety driver. Upstream channels only (no self-feedback or cycles). Tick Inv to invert."),
-        ("Sec Mix %", "0% = 100% Primary; 20% = 80% Primary / 20% Secondary; 100% = 100% Secondary."),
-        ("Lag (ms)", "Time shift (−500 to +500 ms). + delays channel entry; − anticipates ahead."),
+        ("Primary", "Foundation driver for this channel. Tick Inv to invert (1 − x) for contrary motion."),
+        ("Secondary", "Accent/variety driver. Upstream channels only (no self-feedback or cycles). Tick Inv to invert."),
+        ("Mix %", "Secondary Mix %: 0% = 100% Primary; 20% = 80% Primary / 20% Secondary; 100% = 100% Secondary."),
+        ("Lag ms", "Time shift (−500 to +500 ms). + delays channel entry; − anticipates ahead."),
         ("Live", None),
     )
     for col, (title, tip) in enumerate(header_specs):
         hdr = ttk.Frame(pulse_card)
-        hdr.grid(row=0, column=col, sticky="w", padx=(0, 5), pady=(0, 4))
+        hdr.grid(row=0, column=col, sticky="w", padx=(0, 3), pady=(0, 4))
         ttk.Label(hdr, text=title, font=("TkDefaultFont", 9, "bold")).pack(side="left")
         if tip:
             add_help_badge(hdr, tip).pack(side="left")
 
     channel_specs = (
-        ("frequency", "Carrier freq (C0) · Pitch", app.send_frequency, app.frequency_min, app.frequency_max, "frequency_bar", "frequency_value"),
+        ("frequency", "Carrier (C0) · Pitch", app.send_frequency, app.frequency_min, app.frequency_max, "frequency_bar", "frequency_value"),
         ("pulse_frequency", "Pulse freq (P0) · Rhythm", app.send_pulse_frequency, app.pulse_frequency_min, app.pulse_frequency_max, "pulse_frequency_bar", "pulse_frequency_value"),
         ("pulse_rise", "Pulse rise (P3) · Attack", app.send_pulse_rise, app.pulse_rise_min, app.pulse_rise_max, "pulse_rise_bar", "pulse_rise_value"),
         ("pulse_width", "Pulse width (P1) · Sustain", app.send_pulse_width, app.pulse_width_min, app.pulse_width_max, "pulse_width_bar", "pulse_width_value"),
@@ -405,12 +405,12 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
 
     def _add_driver_cell(col: int, row: int, src_var, inv_var, allowed_sources: tuple[str, ...]) -> None:
         cell = ttk.Frame(pulse_card)
-        cell.grid(row=row, column=col, sticky="w", padx=(0, 5))
-        cb = ttk.Combobox(cell, textvariable=src_var, values=allowed_sources, state="readonly", width=11)
+        cell.grid(row=row, column=col, sticky="w", padx=(0, 3))
+        cb = ttk.Combobox(cell, textvariable=src_var, values=allowed_sources, state="readonly", width=10)
         cb.pack(side="left")
         app.applier.bind_combobox(cb)
         inv_chk = ttk.Checkbutton(cell, text="Inv", variable=inv_var, command=lambda: app.applier.commit())
-        inv_chk.pack(side="left", padx=(2, 0))
+        inv_chk.pack(side="left", padx=(1, 0))
 
     app._pulse_blend_labels = []
     for row_idx, (axis, label, send_var, min_var, max_var, bar_attr, val_attr) in enumerate(channel_specs, start=1):
@@ -423,7 +423,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         allowed_sources = PULSE_CHANNEL_SOURCES[axis]
 
         name_box = ttk.Frame(pulse_card)
-        name_box.grid(row=row_idx, column=0, sticky="w", padx=(0, 5), pady=4)
+        name_box.grid(row=row_idx, column=0, sticky="w", padx=(0, 4), pady=4)
         ttk.Label(name_box, text=label).pack(anchor="w")
         blend_text = tk.StringVar()
         ttk.Label(name_box, textvariable=blend_text, foreground="#4b5563", font=("TkDefaultFont", 8)).pack(anchor="w")
@@ -460,29 +460,29 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         ttk.Checkbutton(
             pulse_card, variable=send_var,
             command=lambda: (app._save_settings(), app._update_output_axes()),
-        ).grid(row=row_idx, column=1, sticky="w", padx=(0, 4))
+        ).grid(row=row_idx, column=1, sticky="w", padx=(0, 3))
 
-        bar = RangeBar(pulse_card, width=145, minimum_var=min_var, maximum_var=max_var, command=lambda: app.applier.commit())
-        bar.grid(row=row_idx, column=2, sticky="ew", padx=(0, 6), pady=4)
+        bar = RangeBar(pulse_card, width=100, minimum_var=min_var, maximum_var=max_var, command=lambda: app.applier.commit())
+        bar.grid(row=row_idx, column=2, sticky="ew", padx=(0, 4), pady=4)
         setattr(app, bar_attr, bar)
 
-        min_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=min_var, width=5)
-        min_sp.grid(row=row_idx, column=3, padx=(0, 3))
+        min_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=min_var, width=4)
+        min_sp.grid(row=row_idx, column=3, padx=(0, 2))
         app.applier.bind_spinbox(min_sp)
 
-        max_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=max_var, width=5)
-        max_sp.grid(row=row_idx, column=4, padx=(0, 5))
+        max_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=max_var, width=4)
+        max_sp.grid(row=row_idx, column=4, padx=(0, 3))
         app.applier.bind_spinbox(max_sp)
 
         _add_driver_cell(5, row_idx, p_src_var, p_inv_var, allowed_sources)
         _add_driver_cell(6, row_idx, s_src_var, s_inv_var, allowed_sources)
 
-        mix_sp = ttk.Spinbox(pulse_card, from_=0, to=100, increment=5, textvariable=mix_var, width=4)
-        mix_sp.grid(row=row_idx, column=7, padx=(0, 5))
+        mix_sp = ttk.Spinbox(pulse_card, from_=0, to=100, increment=5, textvariable=mix_var, width=3)
+        mix_sp.grid(row=row_idx, column=7, padx=(0, 3))
         app.applier.bind_spinbox(mix_sp)
 
-        lag_sp = ttk.Spinbox(pulse_card, from_=-500, to=500, increment=10, textvariable=lag_var, width=5)
-        lag_sp.grid(row=row_idx, column=8, padx=(0, 5))
+        lag_sp = ttk.Spinbox(pulse_card, from_=-500, to=500, increment=10, textvariable=lag_var, width=4)
+        lag_sp.grid(row=row_idx, column=8, padx=(0, 3))
         app.applier.bind_spinbox(lag_sp)
 
         val_var = tk.StringVar(value="0.0000")
