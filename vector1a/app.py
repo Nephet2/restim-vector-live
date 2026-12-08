@@ -62,6 +62,10 @@ from .handy_control import HandyControl
 from .handy_live import LiveLookahead, LABEL as HANDY_LIVE_SOURCE, load_follow_source, save_follow_source
 from .vacuglide_control import VacuGlideControl
 from .vacuglide_panel import show_vacuglide_panel
+from .motorbunny import BACKEND_AUTO, BACKENDS, BLE_FILTER_AUTO, BLE_FILTERS, MotorbunnyOutput
+from .motorbunny_control import (
+    MOTOR_AXES, MOTOR_CHANNEL_DEFAULTS, MOTOR_DRIVER_SOURCES, MotorbunnyControl,
+)
 from .generated_motion import GeneratedMotionSource, MotionPlan, PATTERNS
 from .timeline import FunscriptTimeline
 from .direct_player import DEOVR, DirectPlayerInput, HERESPHERE, MFP
@@ -276,6 +280,30 @@ class VectorApp:
         "prostate_narrow_ratio", "prostate_arc_depth", "prostate_threshold",
         "prostate_volume_multiplier", "prostate_rest_level", "prostate_phase_degrees",
     )
+    SYMPHONY_MIX_PROFILE_NAMES = tuple(PULSE_SYMPHONY_PRESETS.keys())
+    SYMPHONY_MIX_PROFILE_FIELDS = tuple(
+        f"{axis}_{suffix}"
+        for axis in PRIMARY_PULSE_AXES
+        for suffix in (
+            "primary_source", "primary_invert", "secondary_source", "secondary_invert",
+            "mix_percent", "offset_ms",
+        )
+    )
+
+    @staticmethod
+    def _default_symphony_mix_profiles() -> dict[str, dict]:
+        profiles: dict[str, dict] = {}
+        for name, spec in PULSE_SYMPHONY_PRESETS.items():
+            entry: dict[str, object] = {}
+            for axis, (p_src, p_inv, s_src, s_inv, mix_pct, lag_ms) in spec.items():
+                entry[f"{axis}_primary_source"] = p_src
+                entry[f"{axis}_primary_invert"] = p_inv
+                entry[f"{axis}_secondary_source"] = s_src
+                entry[f"{axis}_secondary_invert"] = s_inv
+                entry[f"{axis}_mix_percent"] = mix_pct
+                entry[f"{axis}_offset_ms"] = lag_ms
+            profiles[name] = entry
+        return profiles
 
     SETTINGS_FIELDS = (
         "automatic_ready",
@@ -446,6 +474,26 @@ class VectorApp:
             setattr(self, f"{axis}_secondary_source", tk.StringVar(value=def_s_src))
             setattr(self, f"{axis}_secondary_invert", tk.BooleanVar(value=def_s_inv))
             setattr(self, f"{axis}_mix_percent", tk.DoubleVar(value=def_mix))
+        self.mb_backend = tk.StringVar(value=BACKEND_AUTO)
+        self.mb_intiface_url = tk.StringVar(value="ws://127.0.0.1:12345")
+        self.mb_ble_filter = tk.StringVar(value=BLE_FILTER_AUTO)
+        self.mb_preferred_device = tk.StringVar(value="")
+        self.mb_source_mode = tk.StringVar(value="vector")
+        self.mb_twirl_direction = tk.StringVar(value="cw")
+        self.mb_manual_speed = tk.DoubleVar(value=0.0)
+        self.mb_manual_twirl = tk.DoubleVar(value=0.0)
+        for axis in MOTOR_AXES:
+            p_src, p_inv, s_src, s_inv, mix, lag, damp = MOTOR_CHANNEL_DEFAULTS[axis]
+            setattr(self, f"mb_{axis}_enabled", tk.BooleanVar(value=True))
+            setattr(self, f"mb_{axis}_min", tk.DoubleVar(value=0.0))
+            setattr(self, f"mb_{axis}_max", tk.DoubleVar(value=1.0))
+            setattr(self, f"mb_{axis}_primary_source", tk.StringVar(value=p_src))
+            setattr(self, f"mb_{axis}_primary_invert", tk.BooleanVar(value=p_inv))
+            setattr(self, f"mb_{axis}_secondary_source", tk.StringVar(value=s_src))
+            setattr(self, f"mb_{axis}_secondary_invert", tk.BooleanVar(value=s_inv))
+            setattr(self, f"mb_{axis}_mix_percent", tk.DoubleVar(value=mix))
+            setattr(self, f"mb_{axis}_offset_ms", tk.DoubleVar(value=lag))
+            setattr(self, f"mb_{axis}_damping", tk.DoubleVar(value=damp))
         self.prostate_narrow_ratio = tk.DoubleVar(value=1.0)
         self.prostate_arc_depth = tk.DoubleVar(value=0.25)
         self.prostate_threshold = tk.DoubleVar(value=0.25)
@@ -530,6 +578,7 @@ class VectorApp:
         self.director_variation = tk.StringVar(value="Unassigned")
         self.director_top_focus = tk.StringVar(value="Top Full")
         self.director_bottom_focus = tk.StringVar(value="Bottom Full")
+        self.director_symphony_mix = tk.StringVar(value="Balanced Classic")
         self.top_focus_nominal_ceiling = tk.DoubleVar(value=0.65)
         self.top_focus_strength = tk.DoubleVar(value=1.0)
         self.bottom_focus_strength = tk.DoubleVar(value=1.0)
@@ -549,10 +598,13 @@ class VectorApp:
         self._director_variation_profiles: dict[str, dict] = {}
         self._director_top_focus_profiles: dict[str, dict] = {}
         self._director_bottom_focus_profiles: dict[str, dict] = {}
+        self._director_symphony_mix_profiles: dict[str, dict] = self._default_symphony_mix_profiles()
         self._director_texture_status_vars: dict[str, tk.StringVar] = {}
         self._director_variation_status_vars: dict[str, tk.StringVar] = {}
         self._director_top_focus_status_vars: dict[str, tk.StringVar] = {}
         self._director_bottom_focus_status_vars: dict[str, tk.StringVar] = {}
+        self._director_symphony_mix_status_vars: dict[str, tk.StringVar] = {}
+        self._director_apply_buttons: dict[tuple[str, str], tk.Button] = {}
         self.director_semantic_status = tk.StringVar(value="")
         self._director_semantic_window = None
         self.electrode_order = tk.StringVar(value="ABCD")
@@ -680,6 +732,11 @@ class VectorApp:
         self.vacuglide_control = VacuGlideControl(self.vacuglide, self._vacuglide_transport)
         self.vacuglide_control.pressure_control = self.output_control  # Civet x Pawprints VacuGlide speed
         self.vacuglide_control.load_follow_settings()  # Funscript averaging and full speed (2026-12-04)
+        self.motorbunny = MotorbunnyOutput()
+        self.motorbunny_control = MotorbunnyControl(
+            self.motorbunny, self.pressure_control, forecast_provider=self._motorbunny_forecast,
+        )
+        self.pressure_control.motorbunny_control = self.motorbunny_control
         self.passage = PassageController(transport=self.timeline.passage_transport)
         self.tempo = TempoController(self.timeline)
         self.input_pipeline = InputPipeline(self.engine, self.timeline, self.generated_motion, self.tempo)
@@ -742,6 +799,7 @@ class VectorApp:
         self.director_top_focus.trace_add("write", self._on_top_focus_changed)
         self.director_bottom_focus.trace_add("write", self._on_bottom_focus_changed)
         self._build()
+        self._refresh_director_profile_status()
         self._bind_controller_keys()
         self._controller_enabled_changed()
         self._publish_output_config()
@@ -1821,6 +1879,7 @@ class VectorApp:
                 transition_seconds=self.modifier_transition_seconds.get())
             self._update_modifier_status()
             self._clear_validation_error()
+            self._refresh_director_profile_status()
         except (tk.TclError, ValueError) as exc:
             self._set_validation_error(str(exc))
             if interactive:
@@ -2065,6 +2124,12 @@ class VectorApp:
                             "C": "testicles/perineum",
                         },
                     },
+                    "symphony_mix": {
+                        "all_labels": list(self.SYMPHONY_MIX_PROFILE_NAMES),
+                        "available": [name for name in self.SYMPHONY_MIX_PROFILE_NAMES
+                                      if name in self._director_symphony_mix_profiles],
+                        "endpoint": "/v1/semantic/symphony-mix",
+                    },
                 },
             },
             "timeline": {
@@ -2227,6 +2292,7 @@ class VectorApp:
                 "variation": self._active_director_profile("variation"),
                 "top_focus": self.director_top_focus.get(),
                 "bottom_focus": self.director_bottom_focus.get(),
+                "symphony_mix": self._active_director_profile("symphony_mix"),
                 "anatomy_map": {
                     "top": {"E1": "glans", "E2": "shaft", "E3": "lower shaft", "E4": "root"},
                     "bottom": {"A": "prostate", "B": "anus", "C": "testicles/perineum"},
@@ -2484,6 +2550,18 @@ class VectorApp:
                         request.status = 200
                         request.response = {"ok": True, "bottom_focus": label,
                                             "alpha_window": list(bottom_focus_window(label))}
+                elif request.method == "POST" and request.path == "/v1/semantic/symphony-mix":
+                    label = str(request.body.get("symphony_mix", "")).strip()
+                    if label not in self.SYMPHONY_MIX_PROFILE_NAMES:
+                        request.status = 400
+                        request.response = {"ok": False, "error": "unknown symphony mix label"}
+                    elif label not in self._director_symphony_mix_profiles:
+                        request.status = 409
+                        request.response = {"ok": False, "error": f"Symphony mix {label} is not captured"}
+                    else:
+                        self._apply_director_profile("symphony_mix", label)
+                        request.status = 200
+                        request.response = {"ok": True, "symphony_mix": label}
                 elif request.method == "POST" and request.path == "/v1/modifier/stroke-range":
                     action = str(request.body.get("action", "")).strip().lower()
                     try:
@@ -2770,12 +2848,18 @@ class VectorApp:
     )
 
     def apply_pulse_symphony_preset(self, preset_name: str | None = None) -> None:
-        """Populate pulse channel Primary/Secondary/Inv/Mix/Lag from a Symphony preset."""
+        """Populate pulse channel Primary/Secondary/Inv/Mix/Lag from a Symphony preset or captured profile."""
         name = preset_name or self.pulse_symphony_preset.get()
+        profiles = getattr(self, "_director_symphony_mix_profiles", None)
+        if isinstance(profiles, dict) and name in profiles:
+            self._apply_director_profile("symphony_mix", name)
+            return
         spec = PULSE_SYMPHONY_PRESETS.get(name)
         if spec is None:
             return
         self.pulse_symphony_preset.set(name)
+        if hasattr(self, "director_symphony_mix"):
+            self.director_symphony_mix.set(name)
         for axis, (p_src, p_inv, s_src, s_inv, mix_pct, lag_ms) in spec.items():
             getattr(self, f"{axis}_primary_source").set(p_src)
             getattr(self, f"{axis}_primary_invert").set(p_inv)
@@ -2842,9 +2926,169 @@ class VectorApp:
                     getattr(self, f"{axis}_primary_source").set(def_p_src)
                     getattr(self, f"{axis}_primary_invert").set(def_p_inv)
             mix_var.set(mix_pct)
+        if isinstance(raw, dict) and hasattr(self, "_director_symphony_mix_profiles"):
+            self._director_symphony_mix_profiles = self._default_symphony_mix_profiles()
+            saved_symphony = raw.get("director_symphony_mix_profiles")
+            if isinstance(saved_symphony, dict):
+                for label, entry in saved_symphony.items():
+                    if label in self.SYMPHONY_MIX_PROFILE_NAMES and isinstance(entry, dict):
+                        self._director_symphony_mix_profiles[label] = {
+                            k: v for k, v in entry.items() if k in self.SYMPHONY_MIX_PROFILE_FIELDS
+                        }
+            sel_mix = raw.get("director_symphony_mix")
+            if isinstance(sel_mix, str) and sel_mix in self.SYMPHONY_MIX_PROFILE_NAMES:
+                self.director_symphony_mix.set(sel_mix)
+                self.pulse_symphony_preset.set(sel_mix)
+        if isinstance(raw, dict) and hasattr(self, "mb_backend"):
+            mb_doc = raw.get("motorbunny") if isinstance(raw.get("motorbunny"), dict) else raw
+            for key, default, valid in (
+                ("mb_backend", BACKEND_AUTO, BACKENDS),
+                ("mb_ble_filter", BLE_FILTER_AUTO, BLE_FILTERS),
+                ("mb_source_mode", "vector", ("vector", "manual")),
+                ("mb_twirl_direction", "cw", ("cw", "ccw", "alternate")),
+            ):
+                val = mb_doc.get(key, default)
+                getattr(self, key).set(val if val in valid else default)
+            url = mb_doc.get("mb_intiface_url")
+            if isinstance(url, str) and url.strip():
+                self.mb_intiface_url.set(url.strip())
+            pref = mb_doc.get("mb_preferred_device")
+            if isinstance(pref, str):
+                self.mb_preferred_device.set(pref.strip())
+            for axis in MOTOR_AXES:
+                p_def, pi_def, s_def, si_def, mix_def, lag_def, damp_def = MOTOR_CHANNEL_DEFAULTS[axis]
+                if isinstance(mb_doc.get(f"mb_{axis}_enabled"), bool):
+                    getattr(self, f"mb_{axis}_enabled").set(mb_doc[f"mb_{axis}_enabled"])
+                for key, fallback in ((f"mb_{axis}_min", 0.0), (f"mb_{axis}_max", 1.0),
+                                      (f"mb_{axis}_mix_percent", mix_def),
+                                      (f"mb_{axis}_offset_ms", lag_def),
+                                      (f"mb_{axis}_damping", damp_def)):
+                    raw_val = mb_doc.get(key)
+                    if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                        getattr(self, key).set(float(raw_val))
+                for key, valid, fallback in (
+                    (f"mb_{axis}_primary_source", MOTOR_DRIVER_SOURCES, p_def),
+                    (f"mb_{axis}_secondary_source", MOTOR_DRIVER_SOURCES, s_def),
+                ):
+                    raw_src = mb_doc.get(key)
+                    if raw_src in valid:
+                        getattr(self, key).set(raw_src)
+                if isinstance(mb_doc.get(f"mb_{axis}_primary_invert"), bool):
+                    getattr(self, f"mb_{axis}_primary_invert").set(mb_doc[f"mb_{axis}_primary_invert"])
+                if isinstance(mb_doc.get(f"mb_{axis}_secondary_invert"), bool):
+                    getattr(self, f"mb_{axis}_secondary_invert").set(mb_doc[f"mb_{axis}_secondary_invert"])
+        self._sync_motorbunny_from_vars()
         return decoded.first_run
 
+    def _motorbunny_forecast(self, target_time: float) -> dict[str, float] | None:
+        return self.engine.drivers_at(target_time)
+
+    def _sync_motorbunny_from_vars(self) -> None:
+        if getattr(self, "motorbunny", None) is None or getattr(self, "motorbunny_control", None) is None:
+            return
+        backend = self.mb_backend.get()
+        if backend not in BACKENDS:
+            backend = BACKEND_AUTO
+            self.mb_backend.set(backend)
+        ble_filter = self.mb_ble_filter.get()
+        if ble_filter not in BLE_FILTERS:
+            ble_filter = BLE_FILTER_AUTO
+            self.mb_ble_filter.set(ble_filter)
+        self.motorbunny.configure(
+            backend=backend,
+            intiface_url=self.mb_intiface_url.get(),
+            ble_filter=ble_filter,
+            preferred_device=self.mb_preferred_device.get(),
+        )
+        src_mode = self.mb_source_mode.get()
+        if src_mode not in ("vector", "manual"):
+            src_mode = "vector"
+            self.mb_source_mode.set(src_mode)
+        twirl_dir = self.mb_twirl_direction.get()
+        if twirl_dir not in ("cw", "ccw", "alternate"):
+            twirl_dir = "cw"
+            self.mb_twirl_direction.set(twirl_dir)
+        try:
+            man_spd = float(self.mb_manual_speed.get())
+        except (tk.TclError, ValueError):
+            man_spd = 0.0
+        try:
+            man_twl = float(self.mb_manual_twirl.get())
+        except (tk.TclError, ValueError):
+            man_twl = 0.0
+        self.motorbunny_control.configure(
+            source_mode=src_mode,
+            twirl_direction=twirl_dir,
+            manual_speed=man_spd,
+            manual_twirl=man_twl,
+        )
+        for axis in MOTOR_AXES:
+            p_def, _, s_def, _, mix_def, lag_def, damp_def = MOTOR_CHANNEL_DEFAULTS[axis]
+            try:
+                lo = float(getattr(self, f"mb_{axis}_min").get())
+            except (tk.TclError, ValueError):
+                lo = 0.0
+            try:
+                hi = float(getattr(self, f"mb_{axis}_max").get())
+            except (tk.TclError, ValueError):
+                hi = 1.0
+            p_src = getattr(self, f"mb_{axis}_primary_source").get()
+            if p_src not in MOTOR_DRIVER_SOURCES:
+                p_src = p_def
+            s_src = getattr(self, f"mb_{axis}_secondary_source").get()
+            if s_src not in MOTOR_DRIVER_SOURCES:
+                s_src = s_def
+            try:
+                mix = float(getattr(self, f"mb_{axis}_mix_percent").get())
+            except (tk.TclError, ValueError):
+                mix = mix_def
+            try:
+                lag = float(getattr(self, f"mb_{axis}_offset_ms").get())
+            except (tk.TclError, ValueError):
+                lag = lag_def
+            try:
+                damp = float(getattr(self, f"mb_{axis}_damping").get())
+            except (tk.TclError, ValueError):
+                damp = damp_def
+            self.motorbunny_control.configure_channel(
+                axis,
+                enabled=bool(getattr(self, f"mb_{axis}_enabled").get()),
+                minimum=lo,
+                maximum=hi,
+                primary_source=p_src,
+                primary_invert=bool(getattr(self, f"mb_{axis}_primary_invert").get()),
+                secondary_source=s_src,
+                secondary_invert=bool(getattr(self, f"mb_{axis}_secondary_invert").get()),
+                mix_percent=mix,
+                offset_ms=lag,
+                damping_seconds=damp,
+            )
+
+    def _pull_motorbunny_ranges_to_vars(self) -> None:
+        ctrl = getattr(self, "motorbunny_control", None)
+        if ctrl is None:
+            return
+        for axis in MOTOR_AXES:
+            lo_pct, hi_pct = ctrl.range_bounds(axis)
+            lo = round(lo_pct / 100.0, 4)
+            hi = round(hi_pct / 100.0, 4)
+            min_var = getattr(self, f"mb_{axis}_min", None)
+            max_var = getattr(self, f"mb_{axis}_max", None)
+            if min_var is not None:
+                try:
+                    if abs(float(min_var.get()) - lo) > 1e-4:
+                        min_var.set(lo)
+                except (tk.TclError, ValueError):
+                    min_var.set(lo)
+            if max_var is not None:
+                try:
+                    if abs(float(max_var.get()) - hi) > 1e-4:
+                        max_var.set(hi)
+                except (tk.TclError, ValueError):
+                    max_var.set(hi)
+
     def _save_settings(self) -> None:
+        self._pull_motorbunny_ranges_to_vars()
         codec = self._settings_codec()
         for axis in PRIMARY_PULSE_AXES:
             mix_var = getattr(self, f"{axis}_mix_percent", None)
@@ -2881,6 +3125,48 @@ class VectorApp:
                 values[f"{axis}_secondary_invert"] = s_inv
             if abs(mix_pct - def_mix) > 1e-6:
                 values[f"{axis}_mix_percent"] = mix_pct
+        sym_profiles = getattr(self, "_director_symphony_mix_profiles", None)
+        if isinstance(sym_profiles, dict) and sym_profiles != self._default_symphony_mix_profiles():
+            values["director_symphony_mix_profiles"] = sym_profiles
+        if hasattr(self, "director_symphony_mix") and self.director_symphony_mix.get() != "Balanced Classic":
+            values["director_symphony_mix"] = self.director_symphony_mix.get()
+        if hasattr(self, "motorbunny_control"):
+            mb_values: dict[str, object] = {}
+            for key, default in (
+                ("mb_backend", BACKEND_AUTO),
+                ("mb_intiface_url", "ws://127.0.0.1:12345"),
+                ("mb_ble_filter", BLE_FILTER_AUTO),
+                ("mb_preferred_device", ""),
+                ("mb_source_mode", "vector"),
+                ("mb_twirl_direction", "cw"),
+            ):
+                val = getattr(self, key).get()
+                if val != default:
+                    mb_values[key] = val
+            for axis in MOTOR_AXES:
+                p_def, pi_def, s_def, si_def, mix_def, lag_def, damp_def = MOTOR_CHANNEL_DEFAULTS[axis]
+                if not bool(getattr(self, f"mb_{axis}_enabled").get()):
+                    mb_values[f"mb_{axis}_enabled"] = False
+                for key, default in ((f"mb_{axis}_min", 0.0), (f"mb_{axis}_max", 1.0),
+                                     (f"mb_{axis}_mix_percent", mix_def),
+                                     (f"mb_{axis}_offset_ms", lag_def),
+                                     (f"mb_{axis}_damping", damp_def)):
+                    try:
+                        val = float(getattr(self, key).get())
+                    except (tk.TclError, ValueError):
+                        val = default
+                    if abs(val - default) > 1e-6:
+                        mb_values[key] = val
+                for key, default in ((f"mb_{axis}_primary_source", p_def), (f"mb_{axis}_secondary_source", s_def)):
+                    val = getattr(self, key).get()
+                    if val != default:
+                        mb_values[key] = val
+                if bool(getattr(self, f"mb_{axis}_primary_invert").get()) != pi_def:
+                    mb_values[f"mb_{axis}_primary_invert"] = bool(getattr(self, f"mb_{axis}_primary_invert").get())
+                if bool(getattr(self, f"mb_{axis}_secondary_invert").get()) != si_def:
+                    mb_values[f"mb_{axis}_secondary_invert"] = bool(getattr(self, f"mb_{axis}_secondary_invert").get())
+            if mb_values:
+                values["motorbunny"] = mb_values
         save_settings(values)
 
     def _director_profile_fields(self, kind: str) -> tuple:
@@ -2892,6 +3178,8 @@ class VectorApp:
             return self.TOP_FOCUS_PROFILE_FIELDS
         if kind == "bottom_focus":
             return self.BOTTOM_FOCUS_PROFILE_FIELDS
+        if kind == "symphony_mix":
+            return self.SYMPHONY_MIX_PROFILE_FIELDS
         raise ValueError("unknown Director profile kind")
 
     def _director_profile_snapshot(self, kind: str) -> dict:
@@ -2922,6 +3210,8 @@ class VectorApp:
             profiles, names = self._director_top_focus_profiles, self.TOP_FOCUS_PROFILE_NAMES
         elif kind == "bottom_focus":
             profiles, names = self._director_bottom_focus_profiles, self.BOTTOM_FOCUS_PROFILE_NAMES
+        elif kind == "symphony_mix":
+            profiles, names = self._director_symphony_mix_profiles, self.SYMPHONY_MIX_PROFILE_NAMES
         else:
             return "Custom"
         # The label last applied or captured wins while it still matches: two saved presets can
@@ -2945,6 +3235,38 @@ class VectorApp:
             var.set("Saved" if label in self._director_top_focus_profiles else "—")
         for label, var in self._director_bottom_focus_status_vars.items():
             var.set("Saved" if label in self._director_bottom_focus_profiles else "—")
+        for label, var in self._director_symphony_mix_status_vars.items():
+            var.set("Saved" if label in self._director_symphony_mix_profiles else "—")
+        self._refresh_active_preset_highlights()
+
+    def _refresh_active_preset_highlights(self) -> None:
+        buttons = getattr(self, "_director_apply_buttons", None)
+        if not buttons:
+            return
+        active: dict[str, str] = {}
+        for kind in ("texture", "variation", "symphony_mix"):
+            try:
+                active[kind] = self._active_director_profile(kind)
+            except tk.TclError:
+                active[kind] = "Custom"
+        for (kind, label), btn in buttons.items():
+            try:
+                if not btn.winfo_exists():
+                    continue
+                if active.get(kind) == label:
+                    btn.configure(
+                        background="#1d4ed8", foreground="#ffffff",
+                        activebackground="#1e40af", activeforeground="#ffffff",
+                        font=("TkDefaultFont", 9, "bold"), relief="sunken",
+                    )
+                else:
+                    btn.configure(
+                        background="#e2e8f0", foreground="#1e293b",
+                        activebackground="#cbd5e1", activeforeground="#0f172a",
+                        font=("TkDefaultFont", 9, "normal"), relief="raised",
+                    )
+            except tk.TclError:
+                continue
 
     def _capture_director_profile(self, kind: str, label: str) -> None:
         if kind == "texture":
@@ -2959,6 +3281,10 @@ class VectorApp:
         elif kind == "bottom_focus":
             self._director_bottom_focus_profiles[label] = self._director_profile_snapshot(kind)
             self.director_bottom_focus.set(label)
+        elif kind == "symphony_mix":
+            self._director_symphony_mix_profiles[label] = self._director_profile_snapshot(kind)
+            self.director_symphony_mix.set(label)
+            self.pulse_symphony_preset.set(label)
         else:
             raise ValueError("unknown Director profile kind")
         self._save_settings()
@@ -2974,6 +3300,8 @@ class VectorApp:
             profiles = self._director_top_focus_profiles
         elif kind == "bottom_focus":
             profiles = self._director_bottom_focus_profiles
+        elif kind == "symphony_mix":
+            profiles = self._director_symphony_mix_profiles
         else:
             raise ValueError("unknown Director profile kind")
         profile = profiles.get(label)
@@ -2993,10 +3321,15 @@ class VectorApp:
         elif kind == "top_focus":
             self.director_top_focus.set(label)
             self.apply_config()
+        elif kind == "symphony_mix":
+            self.director_symphony_mix.set(label)
+            self.pulse_symphony_preset.set(label)
+            self.apply_config()
         else:
             self.director_bottom_focus.set(label)
             self.apply_config()
         self._save_settings()
+        self._refresh_director_profile_status()
 
     PRIMARY_SPATIAL_MODELS = {
         "top_moving_focus": "Moving focus",
@@ -3139,6 +3472,21 @@ class VectorApp:
             overrides = result.primary_overrides or {}
             self._outgoing_pulse = tuple(overrides.get(axis, value) for axis, value in
                                          zip(("C0", "P0", "P3", "P1"), result.primary_args[4:]))
+        vol_scale = float(self.engine.volume)
+        vol_norm = (result.outgoing_volumes[0] / vol_scale) if vol_scale > 1e-9 else 0.0
+        c0, p0, p3, p1 = self._outgoing_pulse
+        self.motorbunny_control.observe_drivers(time.monotonic(), {
+            "Ramp level": min(1.0, max(0.0, float(self.engine.frequency_ramp_level))),
+            "Speed": min(1.0, max(0.0, sample.speed_percent / 100.0)),
+            "L0 position": min(1.0, max(0.0, sample.output_l0)),
+            "Alpha": min(1.0, max(0.0, result.primary_args[0])),
+            "Beta": min(1.0, max(0.0, result.primary_args[1])),
+            "Volume": min(1.0, max(0.0, vol_norm)),
+            "Carrier (C0)": min(1.0, max(0.0, c0)),
+            "Pulse freq (P0)": min(1.0, max(0.0, p0)),
+            "Pulse rise (P3)": min(1.0, max(0.0, p3)),
+            "Pulse width (P1)": min(1.0, max(0.0, p1)),
+        })
         self._status_updates.put((self.top_spatial_gain_display, result.gain_displays[0]))
         self._status_updates.put((self.bottom_spatial_gain_display, result.gain_displays[1]))
         self.restim_sender.submit(
@@ -3218,6 +3566,9 @@ class VectorApp:
             desk.cancel_pending()
         self.handy_control.stop()
         self.vacuglide.stop()
+        mb_ctrl = getattr(self, "motorbunny_control", None)
+        if mb_ctrl is not None:
+            mb_ctrl.stop()
         self.passage.reset()
         self.event_engine.clear_triggers()
         self.generated_motion.authored()
@@ -3283,6 +3634,8 @@ class VectorApp:
             desk.tick()
         self.vacuglide_control.tick()
         self.handy_control.tick()
+        self.motorbunny_control.set_engine_active(self.engine.diagnostics().state == "Running")
+        self.motorbunny_control.tick()
         # Keep direct VLC/MPC timeline clocks live even when the timeline window
         # is closed. request_media_poll() is internally rate-limited and async.
         self.timeline.request_media_poll()
@@ -3594,6 +3947,7 @@ class VectorApp:
         self._save_settings()
         self.xinput.close()
         self.engine.close()
+        self.motorbunny.close(stop=True)
         self.pressure_control.close()
         self.pawprints.close()
         self.listener.stop()

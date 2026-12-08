@@ -31,11 +31,11 @@ class CurveLoop:
         self.set_point = None
         self.low = self.high = None
 
-    def reset(self, now):
+    def reset(self, now, reference=1.):
         """Seed the average from the next reading; hold from the current value.
         Reference 1 means a value seeded below the curve recovers after the hold.
         The tracked baseline starts again from the CivLOW set point."""
-        self.average, self.reference, self.hold_since, self.decaying = None, 1., now, False
+        self.average, self.reference, self.hold_since, self.decaying = None, float(reference), now, False
         self.baseline = None
         self.last = now
 
@@ -58,7 +58,7 @@ class CurveLoop:
         floor = settings['min']/100
         return floor + (1-floor)*evaluate(settings['curve'], drive)
 
-    def advance(self, now, pressure, settings, enabled=True, fault=False):
+    def advance(self, now, pressure, settings, enabled=True, fault=False, positive=False):
         """settings: civ_low, civ_high, average, hold, deadband, min, curve, recovery."""
         dt = max(0., now-self.last)
         self.last = now
@@ -83,7 +83,22 @@ class CurveLoop:
             self.drive = min(1., max(0., (self.average-low)/(high-low)))
         target = self.target = self.curve_value(settings, self.drive)
         band = settings['deadband']/100
-        if target < s - 1e-9:
+        if positive:
+            if target > s + 1e-9 or s <= target + SNAP or self.drive > self.reference:
+                # Rising pressure or rising part of a positive-gain curve: climb at once.
+                s, self.reference, self.hold_since, self.decaying = target, self.drive, now, False
+            elif self.drive >= self.reference - band:
+                # Steady or within the dead band: hold peak output.
+                self.reference = max(self.reference, self.drive)
+                self.hold_since, self.decaying = now, False
+            else:
+                self.decaying = True
+                begin = self.hold_since + settings['hold']
+                if now > begin:
+                    s = target + (s-target)*math.exp(-(now-max(begin, now-dt))/tau)
+                    if abs(s-target) < SNAP:
+                        s, self.reference, self.hold_since, self.decaying = target, self.drive, now, False
+        elif target < s - 1e-9:
             # Rising pressure: follow the curve down at once, restart the hold.
             s, self.reference, self.hold_since, self.decaying = target, self.drive, now, False
         elif s >= target - SNAP or self.drive > self.reference:

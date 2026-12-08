@@ -28,7 +28,13 @@ DEFAULTS = dict(lower=21.0, upper=22.0, reduction=20.0, response=.25, recovery=2
                 vol_curve=dict(points=[[0, 100], [100, 0]], interpolation='smooth'),
                 glide_civ_low=21.0, glide_civ_high=23.0, glide_average=.5, glide_hold=5.0,
                 glide_recovery=2.0, glide_deadband=3.0, glide_min=0.0, glide_track=0.0,
-                glide_curve=dict(points=[[0, 100], [100, 0]], interpolation='smooth'))
+                glide_curve=dict(points=[[0, 100], [100, 0]], interpolation='smooth'),
+                mb_speed_civ_low=21.0, mb_speed_civ_high=23.0, mb_speed_average=.5, mb_speed_hold=3.0,
+                mb_speed_recovery=5.0, mb_speed_deadband=3.0, mb_speed_min=0.0, mb_speed_track=0.0,
+                mb_speed_curve=dict(points=[[0, 0], [100, 100]], interpolation='smooth'),
+                mb_twirl_civ_low=21.0, mb_twirl_civ_high=23.0, mb_twirl_average=.5, mb_twirl_hold=3.0,
+                mb_twirl_recovery=5.0, mb_twirl_deadband=3.0, mb_twirl_min=0.0, mb_twirl_track=0.0,
+                mb_twirl_curve=dict(points=[[0, 0], [100, 100]], interpolation='smooth'))
 NUMBERS = [('lower',-100,500), ('upper',-100,500), ('reduction',0,100), ('response',.02,10),
            ('recovery',.02,30), ('stroke_reduction',0,100), ('stroke_response',.02,10),
            ('stroke_recovery',.02,30), ('civ_low',-100,500), ('civ_high',-100,500),
@@ -38,8 +44,14 @@ NUMBERS = [('lower',-100,500), ('upper',-100,500), ('reduction',0,100), ('respon
            ('stroke_track',0,600), ('vol_track',0,600),
            ('glide_civ_low',-100,500), ('glide_civ_high',-100,500), ('glide_average',0,10),
            ('glide_hold',0,90), ('glide_recovery',.02,30), ('glide_deadband',0,25), ('glide_min',0,100),
-           ('glide_track',0,600)]
-CURVE_KEYS = ('stroke_curve', 'vol_curve', 'glide_curve')
+           ('glide_track',0,600),
+           ('mb_speed_civ_low',-100,500), ('mb_speed_civ_high',-100,500), ('mb_speed_average',0,10),
+           ('mb_speed_hold',0,90), ('mb_speed_recovery',.02,30), ('mb_speed_deadband',0,25),
+           ('mb_speed_min',0,100), ('mb_speed_track',0,600),
+           ('mb_twirl_civ_low',-100,500), ('mb_twirl_civ_high',-100,500), ('mb_twirl_average',0,10),
+           ('mb_twirl_hold',0,90), ('mb_twirl_recovery',.02,30), ('mb_twirl_deadband',0,25),
+           ('mb_twirl_min',0,100), ('mb_twirl_track',0,600)]
+CURVE_KEYS = ('stroke_curve', 'vol_curve', 'glide_curve', 'mb_speed_curve', 'mb_twirl_curve')
 MODES = ('ab', 'curve')
 REVISION_STEP = .02     # replan the Handy only when the plan is off by >= 2% of stroke
 REVISION_SECONDS = .5   # and at most twice a second
@@ -72,6 +84,7 @@ class PressureControl:
         self.last = clock()
         self.window = None
         self.handy_control = None  # set by the app: the Civet window mirrors its stroke range
+        self.motorbunny_control = None  # set by the app: Civet window mirrors Speed & Twirl ranges
         # Stroke width factor (1 = the operator's full range), smoothed independently
         # of volume so each output keeps its own response and recovery times.
         self.stroke_current = 1.0
@@ -82,6 +95,13 @@ class PressureControl:
         self.glide_enabled = False
         self.glide_current = 1.0
         self.glide_loop = CurveLoop(clock())
+        # Motorbunny / wand positive-gain curves (increase pressure -> immediate rise, slow decay).
+        self.mb_speed_enabled = False
+        self.mb_speed_current = 1.0
+        self.mb_speed_loop = CurveLoop(clock())
+        self.mb_twirl_enabled = False
+        self.mb_twirl_current = 1.0
+        self.mb_twirl_loop = CurveLoop(clock())
         self._revision_plan = None
         self._revision_id = 0
         self._revision_time = -1e9
@@ -110,6 +130,10 @@ class PressureControl:
             raise ValueError('Volume CivHIGH must be greater than CivLOW')
         if result['glide_civ_high'] <= result['glide_civ_low']:
             raise ValueError('VacuGlide CivHIGH must be greater than CivLOW')
+        if result['mb_speed_civ_high'] <= result['mb_speed_civ_low']:
+            raise ValueError('Motorbunny Speed CivHIGH must be greater than CivLOW')
+        if result['mb_twirl_civ_high'] <= result['mb_twirl_civ_low']:
+            raise ValueError('Motorbunny Twirl CivHIGH must be greater than CivLOW')
         for key, name in (('stroke_mode', 'Stroke'), ('volume_mode', 'Volume')):
             result[key] = data.get(key, DEFAULTS[key])
             if result[key] not in MODES: raise ValueError(f'{name} mode must be ab or curve')
@@ -119,8 +143,9 @@ class PressureControl:
 
     @property
     def active(self):
-        """True while volume, Handy stroke or VacuGlide speed control watches the sensor."""
-        return self.enabled or self.stroke_enabled or self.glide_enabled
+        """True while any output watches the Civet pressure sensor."""
+        return (self.enabled or self.stroke_enabled or self.glide_enabled
+                or self.mb_speed_enabled or self.mb_twirl_enabled)
 
     @property
     def curve_mode(self):
@@ -130,13 +155,16 @@ class PressureControl:
     def volume_curve_mode(self):
         return self.settings['volume_mode'] == 'curve'
 
-    def configure(self, settings, enabled, stroke_enabled=None, glide_enabled=None):
+    def configure(self, settings, enabled, stroke_enabled=None, glide_enabled=None,
+                  mb_speed_enabled=None, mb_twirl_enabled=None):
         settings = self.validate(settings)
         with self.lock:
             stroke_enabled = self.stroke_enabled if stroke_enabled is None else bool(stroke_enabled)
             glide_enabled = self.glide_enabled if glide_enabled is None else bool(glide_enabled)
+            mb_speed_enabled = self.mb_speed_enabled if mb_speed_enabled is None else bool(mb_speed_enabled)
+            mb_twirl_enabled = self.mb_twirl_enabled if mb_twirl_enabled is None else bool(mb_twirl_enabled)
             enabled = bool(enabled)
-            anything = enabled or stroke_enabled or glide_enabled
+            anything = enabled or stroke_enabled or glide_enabled or mb_speed_enabled or mb_twirl_enabled
             if anything and not self.sensor.snapshot()['fresh']:
                 raise ValueError('Connect the Civet and wait for a fresh reading first')
             if self.fault and anything:
@@ -157,10 +185,24 @@ class PressureControl:
                 self.glide_current = 1.0
             if not glide_enabled:
                 self.glide_current = 1.0
+            if mb_speed_enabled and not self.mb_speed_enabled:
+                self.mb_speed_loop.reset(now, reference=0.0)
+                self.mb_speed_loop.value = CurveLoop.curve_value(loop_settings(settings, 'mb_speed'), 0.0)
+                self.mb_speed_current = self.mb_speed_loop.value
+            if not mb_speed_enabled:
+                self.mb_speed_current = 1.0
+            if mb_twirl_enabled and not self.mb_twirl_enabled:
+                self.mb_twirl_loop.reset(now, reference=0.0)
+                self.mb_twirl_loop.value = CurveLoop.curve_value(loop_settings(settings, 'mb_twirl'), 0.0)
+                self.mb_twirl_current = self.mb_twirl_loop.value
+            if not mb_twirl_enabled:
+                self.mb_twirl_current = 1.0
             self.settings = settings
             self.enabled = enabled
             self.stroke_enabled = stroke_enabled
             self.glide_enabled = glide_enabled
+            self.mb_speed_enabled = mb_speed_enabled
+            self.mb_twirl_enabled = mb_twirl_enabled
             if not anything: self.fault = ''
             self.last = now
 
@@ -346,18 +388,56 @@ class PressureControl:
             self.glide_current = self.glide_loop.advance(now, pressure, loop_settings(self.settings, 'glide'))
             return self.glide_current
 
+    def mb_speed_factor(self, now=None):
+        """Advance Motorbunny Speed positive-gain curve; 1.0 leaves output unscaled when off."""
+        with self.lock:
+            self._update()
+            if not self.mb_speed_enabled:
+                self.mb_speed_current = 1.0
+                return 1.0
+            now = self.clock() if now is None else now
+            if self.fault:
+                self.mb_speed_current = self.mb_speed_loop.value = 0.0
+                self.mb_speed_loop.last = now
+                return 0.0
+            pressure = self.sensor.snapshot()['pressure_kpa']
+            self.mb_speed_current = self.mb_speed_loop.advance(
+                now, pressure, loop_settings(self.settings, 'mb_speed'), positive=True)
+            return self.mb_speed_current
+
+    def mb_twirl_factor(self, now=None):
+        """Advance Motorbunny Twirl positive-gain curve; 1.0 leaves output unscaled when off."""
+        with self.lock:
+            self._update()
+            if not self.mb_twirl_enabled:
+                self.mb_twirl_current = 1.0
+                return 1.0
+            now = self.clock() if now is None else now
+            if self.fault:
+                self.mb_twirl_current = self.mb_twirl_loop.value = 0.0
+                self.mb_twirl_loop.last = now
+                return 0.0
+            pressure = self.sensor.snapshot()['pressure_kpa']
+            self.mb_twirl_current = self.mb_twirl_loop.advance(
+                now, pressure, loop_settings(self.settings, 'mb_twirl'), positive=True)
+            return self.mb_twirl_current
+
     def snapshot(self):
         with self.lock:
             stroke = self.stroke_loop.snapshot(self.settings['stroke_hold'])
             volume = self.volume_loop.snapshot(self.settings['vol_hold'])
             glide = self.glide_loop.snapshot(self.settings['glide_hold'])
+            mb_speed = self.mb_speed_loop.snapshot(self.settings['mb_speed_hold'])
+            mb_twirl = self.mb_twirl_loop.snapshot(self.settings['mb_twirl_hold'])
             return dict(enabled=self.enabled, stroke_enabled=self.stroke_enabled, reduced=self.reduced,
                         fault=self.fault, volume_factor=self.current, stroke_factor=self.stroke_current,
                         settings=dict(self.settings), sensor=self.sensor.snapshot(),
                         average_kpa=stroke['average_kpa'], drive=stroke['drive'],
                         curve_target=stroke['curve_target'], decaying=stroke['decaying'],
                         hold_left=stroke['hold_left'], stroke_loop=stroke, volume_loop=volume,
-                        glide_enabled=self.glide_enabled, glide_factor=self.glide_current, glide_loop=glide)
+                        glide_enabled=self.glide_enabled, glide_factor=self.glide_current, glide_loop=glide,
+                        mb_speed_enabled=self.mb_speed_enabled, mb_speed_factor=self.mb_speed_current, mb_speed_loop=mb_speed,
+                        mb_twirl_enabled=self.mb_twirl_enabled, mb_twirl_factor=self.mb_twirl_current, mb_twirl_loop=mb_twirl)
 
     def set_curve(self, key, curve):
         """Live curve edit from the editor ('stroke_curve', 'vol_curve' or 'glide_curve'); saved."""

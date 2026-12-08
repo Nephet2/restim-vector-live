@@ -12,6 +12,9 @@ PLOT, GRID, MUTED, LINE = '#121d2c', '#26374c', '#acbed2', '#7ddfcb'
 SHAPES = {'falling': [[0, 100], [100, 0]],
           'late fall': [[0, 100], [40, 95], [100, 0]],
           'early fall': [[0, 100], [30, 40], [100, 0]],
+          'rising': [[0, 0], [100, 100]],
+          'early rise': [[0, 0], [30, 60], [100, 100]],
+          'late rise': [[0, 0], [60, 15], [100, 100]],
           'step at half': [[0, 100], [45, 100], [55, 0], [100, 0]],
           'flat (off)': [[0, 100], [100, 100]]}
 MODE_LABELS = {'ab': 'A/B step (reduce by %)', 'curve': 'Response curve (CivLOW to CivHIGH)'}
@@ -22,12 +25,19 @@ STEPS = dict(lower=.05, upper=.05, reduction=5, response=.05, recovery=.5, strok
              vol_civ_low=.05, vol_civ_high=.05, vol_average=.5, vol_hold=1, vol_recovery=.5,
              vol_deadband=1, vol_min=5, civ_delta=.05, vol_civ_delta=.05, stroke_track=10, vol_track=10,
              glide_civ_low=.05, glide_civ_high=.05, glide_average=.5, glide_hold=1, glide_recovery=.5,
-             glide_deadband=1, glide_min=5, glide_civ_delta=.05, glide_track=10)
+             glide_deadband=1, glide_min=5, glide_civ_delta=.05, glide_track=10,
+             mb_speed_civ_low=.05, mb_speed_civ_high=.05, mb_speed_average=.5, mb_speed_hold=1,
+             mb_speed_recovery=.5, mb_speed_deadband=1, mb_speed_min=5, mb_speed_civ_delta=.05, mb_speed_track=10,
+             mb_twirl_civ_low=.05, mb_twirl_civ_high=.05, mb_twirl_average=.5, mb_twirl_hold=1,
+             mb_twirl_recovery=.5, mb_twirl_deadband=1, mb_twirl_min=5, mb_twirl_civ_delta=.05, mb_twirl_track=10)
 # CivHIGH is entered as kPa above CivLOW (so it moves with a tracked baseline);
 # it is stored as civ_high = civ_low + delta.
 DELTAS = {'civ_delta': ('civ_low', 'civ_high'), 'vol_civ_delta': ('vol_civ_low', 'vol_civ_high'),
-          'glide_civ_delta': ('glide_civ_low', 'glide_civ_high')}
-LOOPS = {'': 'stroke_loop', 'vol_': 'volume_loop', 'glide_': 'glide_loop'}
+          'glide_civ_delta': ('glide_civ_low', 'glide_civ_high'),
+          'mb_speed_civ_delta': ('mb_speed_civ_low', 'mb_speed_civ_high'),
+          'mb_twirl_civ_delta': ('mb_twirl_civ_low', 'mb_twirl_civ_high')}
+LOOPS = {'': 'stroke_loop', 'vol_': 'volume_loop', 'glide_': 'glide_loop',
+         'mb_speed_': 'mb_speed_loop', 'mb_twirl_': 'mb_twirl_loop'}
 DELTA_RANGE = (.05, 5.)
 BUTTON = dict(font=('Segoe UI', 11, 'bold'), width=3, pady=0, repeatdelay=450, repeatinterval=90)
 
@@ -389,11 +399,60 @@ def show(control, parent, stop_output):
               'recovers. Updates go out every 0.5 s plus cloud delay, so it suits slow swings.', wraplength=620,
               foreground='#444').pack(anchor='w', pady=(6, 0))
 
+    # --- Motorbunny / Wand Speed & Twirl tabs (positive gain: instant rise, slow decay) ---
+    bunny = getattr(control, 'motorbunny_control', None)
+    mb_speed = tk.BooleanVar(value=control.mb_speed_enabled)
+    mb_twirl = tk.BooleanVar(value=control.mb_twirl_enabled)
+    mb_mirrors = {}
+    for axis, tab_title, prefix, en_var, noun, desc in (
+        ('speed', 'Bunny Speed', 'mb_speed_', mb_speed, 'Speed',
+         'Positive gain: rising pressure increases Speed at once inside the set Speed range; falling pressure holds, then decays slowly.'),
+        ('twirl', 'Bunny Twirl', 'mb_twirl_', mb_twirl, 'Twirl',
+         'Positive gain: rising pressure increases Twirl speed at once inside the set Twirl range; falling pressure holds, then decays slowly.'),
+    ):
+        left, right = tab(tab_title)
+        ttk.Checkbutton(left, text=f'Enable Civet {noun} control', variable=en_var).pack(anchor='w', pady=(0, 4))
+        if bunny is not None:
+            from .handy_panel import RangeControl
+            lo_i, hi_i = bunny.range_bounds(axis)
+            r_low, r_high = tk.DoubleVar(value=lo_i), tk.DoubleVar(value=hi_i)
+            r_text = tk.StringVar(value=f'{lo_i:.0f}–{hi_i:.0f}%')
+
+            def _mb_range_changed(_handle, ax=axis, lv=r_low, hv=r_high):
+                lo_v, hi_v = sorted((lv.get(), hv.get()))
+                bunny.set_range_bounds(ax, lo_v, hi_v)
+
+            def _mb_nudge(handle, delta, ax=axis):
+                m_ctl, lv, hv, _rt = mb_mirrors[ax]
+                m_ctl.handle = handle
+                m_ctl.apply((lv if handle == 'low' else hv).get() + delta)
+
+            r_line = ttk.Frame(left); r_line.pack(fill='x', pady=(2, 6))
+            ttk.Label(r_line, text=f'{noun} range').pack(side='left')
+            ttk.Label(r_line, textvariable=r_text, width=10, anchor='e').pack(side='right')
+            r_bar = ttk.Frame(left); r_bar.pack(fill='x', pady=(0, 6))
+            for txt, hnd, dl in (('−', 'low', -2), ('+', 'low', 2)):
+                tk.Button(r_bar, text=txt, command=lambda h=hnd, d=dl: _mb_nudge(h, d), **BUTTON).pack(side='left', padx=1)
+            rc = RangeControl(r_bar, r_low, r_high, _mb_range_changed)
+            rc.pack(side='left', fill='x', expand=True, padx=4)
+            for txt, hnd, dl in (('−', 'high', -2), ('+', 'high', 2)):
+                tk.Button(r_bar, text=txt, command=lambda h=hnd, d=dl: _mb_nudge(h, d), **BUTTON).pack(side='left', padx=1)
+            mb_mirrors[axis] = (rc, r_low, r_high, r_text)
+
+        heading(left, 'Response curve (positive gain)')
+        fields(left, [(f'{prefix}civ_low', 'CivLOW kPa (start set point)'), (f'{prefix}civ_delta', 'CivHIGH, kPa above CivLOW'),
+                      (f'{prefix}track', 'CivLOW tracking s (0 = fixed)'),
+                      (f'{prefix}average', 'Pressure averaging seconds'), (f'{prefix}hold', 'Hold before decay seconds'),
+                      (f'{prefix}recovery', 'Slow decay seconds'), (f'{prefix}deadband', 'Dead band % of CivLOW–HIGH'),
+                      (f'{prefix}min', f'Minimum {noun.lower()} factor %')])
+        editors[f'{prefix}curve'] = CurveEditor(right, control, window, f'{prefix}curve', prefix, f'Motorbunny {noun} curve', noun)
+        ttk.Label(right, text=desc, wraplength=620, foreground='#444').pack(anchor='w', pady=(6, 0))
+
     def apply():
         try:
             values = current_values(stroke_mode.get(), volume_mode.get())
             if control.enabled and not enabled.get(): stop_output()
-            control.configure(values, enabled.get(), stroke.get(), glide.get())
+            control.configure(values, enabled.get(), stroke.get(), glide.get(), mb_speed.get(), mb_twirl.get())
             control.save()
             note.set('Applied')
         except Exception as exc:
@@ -413,6 +472,8 @@ def show(control, parent, stop_output):
         control.stroke_advance()
         if control.enabled: control.target()   # keeps the volume loop live while Restim is idle
         if control.glide_enabled: control.glide_factor()   # and the VacuGlide loop while it is idle
+        if control.mb_speed_enabled: control.mb_speed_factor()
+        if control.mb_twirl_enabled: control.mb_twirl_factor()
         state = control.snapshot(); sensor = state['sensor']
         pressure = '—' if sensor['pressure_kpa'] is None else f"{sensor['pressure_kpa']:.2f} kPa"
         settings = state['settings']
@@ -423,10 +484,23 @@ def show(control, parent, stop_output):
                        if state['stroke_enabled'] else 'Stroke control off')
         glide_text = (f"VacuGlide speed {state['glide_factor']*100:.0f}% (Response curve)"
                       if state['glide_enabled'] else 'VacuGlide control off')
+        mb_parts = []
+        if state.get('mb_speed_enabled'):
+            mb_parts.append(f"Bunny Speed {state['mb_speed_factor']*100:.0f}%")
+        if state.get('mb_twirl_enabled'):
+            mb_parts.append(f"Bunny Twirl {state['mb_twirl_factor']*100:.0f}%")
+        mb_text = (' · ' + ' · '.join(mb_parts)) if mb_parts else ''
         ab = 'OFF' if not (state['enabled'] or state['stroke_enabled']) else ('REDUCED' if state['reduced'] else 'NORMAL')
-        status.configure(text=f"{sensor['status']} · {pressure} · A/B {ab}\n{volume} · {stroke_text} · {glide_text}\n{state['fault']}")
+        status.configure(text=f"{sensor['status']} · {pressure} · A/B {ab}\n{volume} · {stroke_text} · {glide_text}{mb_text}\n{state['fault']}")
         for editor in editors.values():
             if editor.drag is None: editor.draw(state)
+        if bunny is not None:
+            for ax, (rc, lv, hv, rt) in mb_mirrors.items():
+                lo_i, hi_i = bunny.range_bounds(ax)
+                if abs(lv.get() - lo_i) > 0.05: lv.set(lo_i)
+                if abs(hv.get() - hi_i) > 0.05: hv.set(hi_i)
+                rt.set(f'{lo_i:.0f}–{hi_i:.0f}%')
+                rc.redraw()
         if handy is not None:
             for variable, value in ((low_var, handy.low), (high_var, handy.high)):
                 if variable.get() != value: variable.set(value)

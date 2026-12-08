@@ -15,6 +15,7 @@ from .engine import (
 from .envelope import COMPENSATION_MODES
 from .fourphase import ELECTRODE_ORDERS, SPATIAL_MODELS
 from .motion import numbered_mode_box, prostate_mode_box
+from .motorbunny_panel import show_motorbunny_panel
 from .output_panel import show_outputs
 from .passage_ui import show_passages
 from .range_bar import RangeBar
@@ -256,6 +257,9 @@ def build_session_tab(app, body: ttk.Frame) -> None:
     ttk.Button(periph, text="Handy & VacuGlide (Motion + Intensity)…", command=lambda: show_outputs(app)).pack(
         side="left", padx=(0, 8)
     )
+    ttk.Button(periph, text="Motorbunny / Wand (Intiface & BLE)…", command=lambda: show_motorbunny_panel(app)).pack(
+        side="left", padx=(0, 8)
+    )
     ttk.Button(periph, text="Pressure Sensor (Civet)…", command=lambda: app.pressure_control.show(app.root, app.stop)).pack(
         side="left", padx=(0, 8)
     )
@@ -375,6 +379,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     # 1. Unified 4-Channel Symphony Pulse Table (Primary/Secondary + Inv, Sec Mix %, Lag ms)
     pulse_card = _card(body, "Pulse Channels — Symphony Mixer (Carrier & Pulse Shaping)", 0, 0)
     app.area_targets["Frequency"] = ("signal", pulse_card)
+    pulse_card.columnconfigure(0, minsize=152)
     pulse_card.columnconfigure(2, weight=1)
 
     header_specs = (
@@ -422,7 +427,8 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         lag_var = getattr(app, f"{axis}_offset_ms")
         allowed_sources = PULSE_CHANNEL_SOURCES[axis]
 
-        name_box = ttk.Frame(pulse_card)
+        name_box = ttk.Frame(pulse_card, width=148, height=58)
+        name_box.pack_propagate(False)
         name_box.grid(row=row_idx, column=0, sticky="w", padx=(0, 4), pady=4)
         ttk.Label(name_box, text=label).pack(anchor="w")
         blend_text = tk.StringVar()
@@ -431,7 +437,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
             textvariable=blend_text,
             foreground="#4b5563",
             font=("TkDefaultFont", 8),
-            wraplength=140,
+            wraplength=142,
             justify="left",
         ).pack(anchor="w")
         app._pulse_blend_labels.append(blend_text)
@@ -1058,6 +1064,16 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
     sem_card.columnconfigure(0, weight=1, uniform="sem_cols")
     sem_card.columnconfigure(1, weight=1, uniform="sem_cols")
 
+    app._director_apply_buttons = {}
+
+    def _make_apply_button(parent: tk.Widget, kind: str, label: str) -> tk.Button:
+        btn = tk.Button(
+            parent, text="Apply", padx=10, pady=2, borderwidth=1, cursor="hand2",
+            command=lambda k=kind, x=label: app._apply_director_profile(k, x),
+        )
+        app._director_apply_buttons[(kind, label)] = btn
+        return btn
+
     for col, (title, kind, names, profiles_dict, status_dict) in enumerate((
         ("Texture Profiles", "texture", app.TEXTURE_PROFILE_NAMES, app._director_texture_profiles, app._director_texture_status_vars),
         ("Variation Profiles", "variation", app.VARIATION_PROFILE_NAMES, app._director_variation_profiles, app._director_variation_status_vars),
@@ -1065,15 +1081,74 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
         sub = ttk.LabelFrame(sem_card, text=title, padding=8)
         sub.grid(row=0, column=col, sticky="nsew", padx=(0, 6) if col == 0 else (6, 0))
         for r, label in enumerate(names):
-            ttk.Label(sub, text=label, width=12).grid(row=r, column=0, sticky="w", pady=2)
+            ttk.Label(sub, text=label, width=15).grid(row=r, column=0, sticky="w", pady=2)
             st = tk.StringVar(value="Saved" if label in profiles_dict else "—")
             status_dict[label] = st
             ttk.Label(sub, textvariable=st, width=6, foreground="#4b5563").grid(row=r, column=1, sticky="w", padx=4)
             ttk.Button(sub, text="Capture", command=lambda k=kind, x=label: app._capture_director_profile(k, x)).grid(row=r, column=2, padx=2)
-            ttk.Button(sub, text="Apply", command=lambda k=kind, x=label: app._apply_director_profile(k, x)).grid(row=r, column=3, padx=2)
+            _make_apply_button(sub, kind, label).grid(row=r, column=3, padx=2, pady=1)
+
+    sym_sub = ttk.LabelFrame(sem_card, text="Symphony Mix Profiles", padding=8)
+    sym_sub.grid(row=1, column=0, sticky="nsew", padx=(0, 6), pady=(8, 0))
+    for r, label in enumerate(app.SYMPHONY_MIX_PROFILE_NAMES):
+        ttk.Label(sym_sub, text=label, width=15).grid(row=r, column=0, sticky="w", pady=2)
+        st = tk.StringVar(value="Saved" if label in app._director_symphony_mix_profiles else "—")
+        app._director_symphony_mix_status_vars[label] = st
+        ttk.Label(sym_sub, textvariable=st, width=6, foreground="#4b5563").grid(row=r, column=1, sticky="w", padx=4)
+        ttk.Button(sym_sub, text="Capture", command=lambda x=label: app._capture_director_profile("symphony_mix", x)).grid(row=r, column=2, padx=2)
+        _make_apply_button(sym_sub, "symphony_mix", label).grid(row=r, column=3, padx=2, pady=1)
+
+    spatial_sub = ttk.LabelFrame(sem_card, text="Primary, Top & Bottom Spatial (Director)", padding=8)
+    spatial_sub.grid(row=1, column=1, sticky="nsew", padx=(6, 0), pady=(8, 0))
+    spatial_sub.columnconfigure(1, weight=1)
+
+    ttk.Label(spatial_sub, text="Primary Spatial:", width=14).grid(row=0, column=0, sticky="w", pady=3)
+    primary_labels = list(app.PRIMARY_SPATIAL_NAMES.items())
+    primary_label_by_key = dict(primary_labels)
+    primary_key_by_label = {v: k for k, v in primary_labels}
+    primary_disp = tk.StringVar(value=primary_label_by_key.get(app.director_primary_spatial.get(), primary_labels[0][1]))
+    primary_cb = ttk.Combobox(spatial_sub, textvariable=primary_disp, values=[v for _k, v in primary_labels], state="readonly", width=22)
+    primary_cb.grid(row=0, column=1, sticky="ew", padx=(4, 4), pady=3)
+
+    def _on_primary_selected(_e=None):
+        key = primary_key_by_label.get(primary_disp.get())
+        if key:
+            app._set_director_primary_spatial(key)
+            app.director_semantic_status.set(f"Primary spatial set to {primary_disp.get()}")
+
+    primary_cb.bind("<<ComboboxSelected>>", _on_primary_selected, add="+")
+    app.director_primary_spatial.trace_add(
+        "write",
+        lambda *_a: primary_disp.set(primary_label_by_key.get(app.director_primary_spatial.get(), primary_labels[0][1])),
+    )
+
+    ttk.Label(spatial_sub, text="Top Focus:", width=14).grid(row=1, column=0, sticky="w", pady=3)
+    top_cb = ttk.Combobox(spatial_sub, textvariable=app.director_top_focus, values=app.TOP_FOCUS_PROFILE_NAMES, state="readonly", width=22)
+    top_cb.grid(row=1, column=1, sticky="ew", padx=(4, 4), pady=3)
+    top_cb.bind(
+        "<<ComboboxSelected>>",
+        lambda _e: (app.apply_config(), app._save_settings(), app.director_semantic_status.set(f"Top focus set to {app.director_top_focus.get()}")),
+        add="+",
+    )
+
+    ttk.Label(spatial_sub, text="Bottom Focus:", width=14).grid(row=2, column=0, sticky="w", pady=3)
+    bot_cb = ttk.Combobox(spatial_sub, textvariable=app.director_bottom_focus, values=app.BOTTOM_FOCUS_PROFILE_NAMES, state="readonly", width=22)
+    bot_cb.grid(row=2, column=1, sticky="ew", padx=(4, 4), pady=3)
+    bot_cb.bind(
+        "<<ComboboxSelected>>",
+        lambda _e: (app.apply_config(), app._save_settings(), app.director_semantic_status.set(f"Bottom focus set to {app.director_bottom_focus.get()}")),
+        add="+",
+    )
+
+    ttk.Label(
+        spatial_sub,
+        text="Secondary spatial: Bottom Focus (secondary/prostate path)",
+        foreground="#4b5563",
+        font=("TkDefaultFont", 8),
+    ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
     gain_frame = ttk.LabelFrame(sem_card, text="Spatial Gain Overlay", padding=8)
-    gain_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+    gain_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
     for r, (region, label, step_var, min_var, max_var, disp_var) in enumerate((
         ("top", "Top Gain", app.top_spatial_gain_step_percent, app.top_spatial_gain_min_percent, app.top_spatial_gain_max_percent, app.top_spatial_gain_display),
         ("bottom", "Bottom Gain", app.bottom_spatial_gain_step_percent, app.bottom_spatial_gain_min_percent, app.bottom_spatial_gain_max_percent, app.bottom_spatial_gain_display),
@@ -1088,7 +1163,7 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
         ttk.Spinbox(gain_frame, from_=10, to=100, increment=5, width=5, textvariable=min_var).grid(row=r, column=7, padx=2)
         ttk.Spinbox(gain_frame, from_=100, to=200, increment=5, width=5, textvariable=max_var).grid(row=r, column=8, padx=(2, 8))
         ttk.Label(gain_frame, textvariable=disp_var, foreground="#4b5563").grid(row=r, column=9, sticky="w")
-    ttk.Label(sem_card, textvariable=app.director_semantic_status, foreground="#15803d").grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    ttk.Label(sem_card, textvariable=app.director_semantic_status, foreground="#15803d").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
     # 4. MFP Authored-Axis Routing
     route_card = _card(body, "MFP Authored-Axis Routing", 3, 0)

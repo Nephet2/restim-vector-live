@@ -204,6 +204,67 @@ class SimplifiedUITests(unittest.TestCase):
                         **bad_kwargs,
                     )
 
+    def test_director_semantic_includes_symphony_mix_and_spatial_profiles(self):
+        from vector1a.director import DirectorBridge, DirectorRequest
+
+        app = self.app
+        app.select_area("Semantic profiles")
+        self.root.update()
+
+        sem_card = app.area_targets["Semantic profiles"][1]
+        frame_titles = [
+            str(w.cget("text"))
+            for w in self.descendants(sem_card)
+            if w.winfo_class() == "TLabelframe"
+        ]
+        self.assertIn("Symphony Mix Profiles", frame_titles)
+        self.assertIn("Primary, Top & Bottom Spatial (Director)", frame_titles)
+        for name in app.SYMPHONY_MIX_PROFILE_NAMES:
+            self.assertEqual(app._director_symphony_mix_status_vars[name].get(), "Saved")
+
+        # Capabilities & /v1/semantic/symphony-mix endpoint expose and switch presets cleanly
+        caps = app._director_capabilities()["commands"]["semantic"]
+        self.assertEqual(caps["symphony_mix"]["endpoint"], "/v1/semantic/symphony-mix")
+        self.assertEqual(caps["symphony_mix"]["all_labels"], list(app.SYMPHONY_MIX_PROFILE_NAMES))
+
+        app.director_bridge = DirectorBridge()
+        req = DirectorRequest("POST", "/v1/semantic/symphony-mix", {"symphony_mix": "Contrary Motion"})
+        app.director_bridge._requests.put(req)
+        app._drain_director_requests()
+        self.assertEqual(req.status, 200)
+        self.assertEqual(req.response, {"ok": True, "symphony_mix": "Contrary Motion"})
+        self.assertEqual(app._director_state()["semantic"]["symphony_mix"], "Contrary Motion")
+        self.assertEqual(app.pulse_rise_offset_ms.get(), 60.0)
+
+        # Unknown symphony mix returns 400
+        bad = DirectorRequest("POST", "/v1/semantic/symphony-mix", {"symphony_mix": "NonExistent"})
+        app.director_bridge._requests.put(bad)
+        app._drain_director_requests()
+        self.assertEqual(bad.status, 400)
+
+        # Capture customizes a symphony profile slot without breaking matching
+        app.pulse_rise_offset_ms.set(140.0)
+        app.apply_config(interactive=False)
+        self.assertEqual(app._director_state()["semantic"]["symphony_mix"], "Custom")
+        # Editing away from preset clears active Apply button highlight
+        self.assertEqual(app._director_apply_buttons[("symphony_mix", "Contrary Motion")].cget("relief"), "raised")
+        app._capture_director_profile("symphony_mix", "Contrary Motion")
+        self.assertEqual(app._director_state()["semantic"]["symphony_mix"], "Contrary Motion")
+        self.assertEqual(app._director_apply_buttons[("symphony_mix", "Contrary Motion")].cget("relief"), "sunken")
+        self.assertEqual(app._director_apply_buttons[("symphony_mix", "Balanced Classic")].cget("relief"), "raised")
+
+        # Switching Symphony Mix presets must keep pulse card block size stable
+        app.root.geometry("1360x1000")
+        app.select_area("Frequency")
+        app.root.update_idletasks()
+        pulse_card = app.frequency_bar.master
+        sizes = []
+        for preset in app.SYMPHONY_MIX_PROFILE_NAMES:
+            app.apply_pulse_symphony_preset(preset)
+            app.root.update_idletasks()
+            sizes.append((pulse_card.winfo_reqwidth(), pulse_card.winfo_reqheight()))
+        self.assertEqual(len(set(sizes)), 1, f"Pulse card size changed across presets: {sizes}")
+
 
 if __name__ == "__main__":
     unittest.main()

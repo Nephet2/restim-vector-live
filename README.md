@@ -1,12 +1,12 @@
-# Vector 1A 1.6.0-alpha97
+# Vector 1A 1.6.0-alpha98
 
-A clearer 5-tab interface with fixed Start/Neutral/Stop controls, highlighted tab bar, Symphony Mixer pulse-channel routing (`Primary`/`Secondary` + `Inv`, `Sec Mix %`, `Lag (ms)`), model-specific spatial controls, compact response controls and connection diagnostics. Semantic profiles offer temporary authored-tempo choices of **0.5x, 1x and 2x**. The Windows source download includes Civet Bluetooth dependencies.
+A clearer 5-tab interface with fixed Start/Neutral/Stop controls, highlighted tab bar, Symphony Mixer pulse-channel routing (`Primary`/`Secondary` + `Inv`, `Sec Mix %`, `Lag (ms)`), **Motorbunny (Speed + Twirl) & Lovense Domi 2 / Wand** support (via Intiface Central WebSocket & Direct BLE) with Civet positive-gain Speed/Twirl curves, model-specific spatial controls, compact response controls and connection diagnostics. Semantic profiles offer temporary authored-tempo choices of **0.5x, 1x and 2x**. The Windows source download includes Bluetooth dependencies (`bleak`).
 
-See [v97 release notes](RELEASE_NOTES_1.6.0-alpha97.md) and [architecture overview](docs/ARCHITECTURE.md).
+See [v98 release notes](RELEASE_NOTES_1.6.0-alpha98.md) and [architecture overview](docs/ARCHITECTURE.md).
 
 # Vector 1A
 
-**v97 Windows source release:** extract the complete `source-windows.zip` and run `start-vector1a.bat`. Use **Python 3.13 x64** for bundled Pillow and Bluetooth components. This is a source release. A developer checkout or another Python version needs dependencies installed in its own environment (`.[preview]`).
+**v98 Windows source release:** extract the complete `source-windows.zip` and run `start-vector1a.bat`. Use **Python 3.13 x64** for bundled Pillow and Bluetooth components. This is a source release. A developer checkout or another Python version needs dependencies installed in its own environment (`.[preview]`).
 
 Close Vector before copying your previous `profile/Vector1A/settings.json` beside the new launcher. Public defaults remain Primary port 12346 and Prostate 12350; each ReStim instance needs its own port. Intensity matching and speed-linked optional effects remain off for new profiles; saved choices are retained.
 
@@ -19,7 +19,7 @@ ordinary positional `L0` stream, Vector remains the deterministic motion generat
 MFP supplies a clearly authored ReStim axis set, Vector can automatically pass those axes
 through on the same delayed timeline and generate only the missing axes.
 
-Current development build: **1.6.0-alpha97**.
+Current development build: **1.6.0-alpha98**.
 
 See [Alpha79 release notes](RELEASE_NOTES_1.6.0-alpha79.md) for Howl conversion,
 intensity matching, optional TCode output, automatic ready startup and Civet pressure controls.

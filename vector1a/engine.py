@@ -1358,6 +1358,45 @@ class VectorEngine:
                     input_samples=self._input_count, state=self._state,
                 )
 
+    def drivers_at(self, target_time: float, ramp_level: float | None = None) -> dict[str, float] | None:
+        """Return interpolated normalized driver values from the queued lookahead samples."""
+        with self._lock:
+            if not self._queue:
+                return None
+            items = sorted(self._queue, key=lambda item: (item[0], item[1]))
+            ramp = min(1.0, max(0.0, float(self.frequency_ramp_level if ramp_level is None else ramp_level)))
+            vol_scale = self.volume
+
+        def _extract(sample: OutputSample) -> dict[str, float]:
+            c0, p0, p3, p1 = sample.shifted_primary_pulse or sample.primary_pulse
+            return {
+                "Ramp level": ramp,
+                "Speed": min(1.0, max(0.0, sample.speed_percent / 100.0)),
+                "L0 position": min(1.0, max(0.0, sample.output_l0)),
+                "Alpha": min(1.0, max(0.0, sample.alpha)),
+                "Beta": min(1.0, max(0.0, sample.beta)),
+                "Volume": min(1.0, max(0.0, sample.volume / vol_scale)) if vol_scale > 1e-9 else 0.0,
+                "Carrier (C0)": min(1.0, max(0.0, c0)),
+                "Pulse freq (P0)": min(1.0, max(0.0, p0)),
+                "Pulse rise (P3)": min(1.0, max(0.0, p3)),
+                "Pulse width (P1)": min(1.0, max(0.0, p1)),
+            }
+
+        if target_time <= items[0][0]:
+            return _extract(items[0][2])
+        if target_time >= items[-1][0]:
+            return _extract(items[-1][2])
+        times = [item[0] for item in items]
+        idx = bisect_left(times, target_time)
+        t1, _, s1 = items[idx]
+        if idx == 0 or abs(t1 - target_time) <= 1e-9:
+            return _extract(s1)
+        t0, _, s0 = items[idx - 1]
+        frac = (target_time - t0) / max(1e-9, t1 - t0)
+        d0 = _extract(s0)
+        d1 = _extract(s1)
+        return {k: d0[k] + (d1[k] - d0[k]) * frac for k in d0}
+
     def step(self, scheduled_at: float, release_at: float | None = None) -> None:
         """One deterministic scheduler step, also used by tests."""
         self._calculate_and_queue(scheduled_at)
