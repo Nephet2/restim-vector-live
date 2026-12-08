@@ -405,12 +405,12 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
 
     def _add_driver_cell(col: int, row: int, src_var, inv_var, allowed_sources: tuple[str, ...]) -> None:
         cell = ttk.Frame(pulse_card)
-        cell.grid(row=row, column=col, sticky="w", padx=(0, 3))
-        cb = ttk.Combobox(cell, textvariable=src_var, values=allowed_sources, state="readonly", width=10)
-        cb.pack(side="left")
+        cell.grid(row=row, column=col, sticky="w", padx=(0, 3), pady=2)
+        cb = ttk.Combobox(cell, textvariable=src_var, values=allowed_sources, state="readonly", width=11)
+        cb.pack(anchor="w")
         app.applier.bind_combobox(cb)
-        inv_chk = ttk.Checkbutton(cell, text="Inv", variable=inv_var, command=lambda: app.applier.commit())
-        inv_chk.pack(side="left", padx=(1, 0))
+        inv_chk = ttk.Checkbutton(cell, text="Invert", variable=inv_var, command=lambda: app.applier.commit())
+        inv_chk.pack(anchor="w", pady=(1, 0))
 
     app._pulse_blend_labels = []
     for row_idx, (axis, label, send_var, min_var, max_var, bar_attr, val_attr) in enumerate(channel_specs, start=1):
@@ -431,7 +431,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
             textvariable=blend_text,
             foreground="#4b5563",
             font=("TkDefaultFont", 8),
-            wraplength=155,
+            wraplength=140,
             justify="left",
         ).pack(anchor="w")
         app._pulse_blend_labels.append(blend_text)
@@ -469,7 +469,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
             command=lambda: (app._save_settings(), app._update_output_axes()),
         ).grid(row=row_idx, column=1, sticky="w", padx=(0, 3))
 
-        bar = RangeBar(pulse_card, width=100, minimum_var=min_var, maximum_var=max_var, command=lambda: app.applier.commit())
+        bar = RangeBar(pulse_card, width=85, minimum_var=min_var, maximum_var=max_var, command=lambda: app.applier.commit())
         bar.grid(row=row_idx, column=2, sticky="ew", padx=(0, 4), pady=4)
         setattr(app, bar_attr, bar)
 

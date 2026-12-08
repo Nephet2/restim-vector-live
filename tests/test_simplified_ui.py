@@ -144,6 +144,8 @@ class SimplifiedUITests(unittest.TestCase):
         # Fits cleanly at both 980x720 and 1360x900
         for size in ("980x720", "1360x900"):
             self.root.geometry(size)
+            app.select_area("Frequency")
+            self.root.update_idletasks()
             self.root.update()
             for widget in pulse_card.winfo_children():
                 with self.subTest(size=size, widget=widget.winfo_class()):
