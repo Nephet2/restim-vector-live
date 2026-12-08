@@ -58,7 +58,11 @@ class OutputPanel:
             var = self.links[key] = tk.BooleanVar(value=self.desk.linked[key])
             ttk.Checkbutton(row, text="Link to shared transport", variable=var,
                             command=lambda k=key, v=var: self.desk.linked.__setitem__(k, v.get())).pack(side="left")
-            ttk.Button(row, text="Connection / settings…", command=connection).pack(side="right")
+            ttk.Button(
+                row,
+                text="Setup & credentials…" if key == "handy" else "Setup & script editor…",
+                command=connection,
+            ).pack(side="right")
             row = ttk.Frame(frame); row.pack(fill="x", pady=8)
             for label, action in (("Pause", lambda k=key: self.desk.pause([k])),
                                   ("Resume", lambda k=key: self.desk.resume([k]))):

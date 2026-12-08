@@ -142,44 +142,39 @@ def test_full_app_load_save_and_compact_bar_layout():
         guards.enter_context(patch("vector1a.app.FunscriptTimeline.request_media_poll"))
         try:
             app = VectorApp(root)
-            for name in ("Frequency", "Pulse frequency", "Pulse rise time", "Pulse width"):
-                app.sections[name].collapsed = False
-                app.sections[name]._render()
             bars = [app.volume_response_bar, app.frequency_bar, app.pulse_frequency_bar,
                     app.pulse_rise_bar, app.pulse_width_bar]
-            for width in (1360,1920):
+            for width in (1360, 1920):
                 root.geometry(f"{width}x1000")
+                app.select_area("Volume response")
                 root.update()
-                for bar in bars:
+                assert app.volume_response_bar.winfo_height() <= 22
+                assert app.volume_response_bar.winfo_x() + app.volume_response_bar.winfo_width() <= app.volume_response_bar.master.winfo_width()
+                app.select_area("Frequency")
+                root.update()
+                for bar in bars[1:]:
                     assert bar.winfo_height() <= 22
-                    assert bar.winfo_width() == (422 if bar is app.volume_response_bar else 522)
+                    assert bar.winfo_width() >= 330
                     parent = bar.master
-                    assert bar.winfo_x()+bar.winfo_width() <= parent.winfo_width()
-            assert app.volume_response_bar.master.winfo_height() <= 340
-            # A short window can reach diagnostics, with toolbar staying visible.
+                    assert bar.winfo_x() + bar.winfo_width() <= parent.winfo_width()
+            assert app.volume_response_bar.master.winfo_height() <= 360
+            # A short window can scroll signal tab and switch to diagnostics, with header staying visible.
             root.geometry("1360x720")
-            for name, section in app.sections.items():
-                if name != "Commissioning controls":
-                    section.collapsed = False
-                    section._render()
+            app.advanced_mode.set(True)
+            app._on_advanced_mode_changed()
+            app.select_area("Frequency")
             root.update()
-            assert app.main_scrollbar.winfo_ismapped()
-            assert app.main_canvas.yview()[1] < 1.
-            app.main_canvas.event_generate("<MouseWheel>", delta=-120)
+            scroller = app.tab_scrolls["signal"]
+            assert scroller.scrollbar.winfo_ismapped()
+            assert scroller.canvas.yview()[1] < 1.0
+            scroller.canvas.event_generate("<MouseWheel>", delta=-120)
             root.update()
-            assert app.main_canvas.yview()[0] > 0.
-            app.main_canvas.yview_moveto(1.)
+            assert scroller.canvas.yview()[0] > 0.0
+            app.select_area("Live diagnostics")
             root.update()
-            diagnostics = app.sections["Live diagnostics"]
-            canvas_bottom = app.main_canvas.winfo_rooty()+app.main_canvas.winfo_height()
-            assert diagnostics.winfo_rooty()+diagnostics.winfo_height() <= canvas_bottom+24
-            assert app.main_canvas.winfo_rooty() > root.winfo_rooty()
-            # Resizing and collapsing update the scroll region.
-            before = app.main_canvas.bbox("all")[3]
-            diagnostics.collapsed = True
-            diagnostics._render()
-            root.update()
-            assert app.main_canvas.bbox("all")[3] < before
+            diagnostics = app.sections["Live diagnostics"].body
+            assert diagnostics.winfo_rooty() > root.winfo_rooty()
+            assert app.main_notebook.winfo_rooty() > root.winfo_rooty()
             app.apply_config()
             assert app.match_spatial_intensity.get() is True
             assert app.engine.volume_response_min == .15
@@ -267,9 +262,9 @@ def test_actual_primary_and_prostate_commands_and_relocated_control():
                     yield from descendants(child)
             controls=[w for w in descendants(root)
                       if w.winfo_class()=="TCheckbutton" and
-                      str(w.cget("text"))=="Match Primary intensity across spatial modes"]
+                      str(w.cget("text"))=="Match intensity across spatial modes"]
             assert len(controls)==1
-            assert controls[0].master == app.volume_response_bar.master
+            assert controls[0].master.master == app.volume_response_bar.master
             app.neutral()
             assert app._outgoing_volumes == (.7,.7)
             app.stop()

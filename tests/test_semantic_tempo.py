@@ -48,17 +48,18 @@ class SemanticTempoTests(unittest.TestCase):
   self.assertEqual(app.tempo.scale,1.)
 
  def test_semantic_window_buttons_and_scroll_region(self):
-  app=self.app;app.show_director_semantic_window();self.root.update()
-  window=app._director_semantic_window
-  controls={str(w.cget('text')):w for w in self.descendants(window) if w.winfo_class()=='TButton'}
+  app=self.app;app.select_area('Script modifiers');self.root.update()
+  tab=app.tabs['signal']
+  controls={str(w.cget('text')):w for w in self.descendants(tab) if w.winfo_class()=='TButton'}
   self.timeline()
   app.modifier_tempo_duration_seconds.set(15.)
   for label,scale in (('0.5× · slower',.5),('1× · authored',1.),('2× · faster',2.)):
    controls[label].invoke();self.assertEqual(app.tempo.scale,scale)
-  window.geometry('900x600');self.root.update()
-  self.assertGreater(window.semantic_canvas.bbox('all')[3],window.semantic_canvas.winfo_height())
-  window.semantic_canvas.yview_moveto(1.);self.root.update()
-  self.assertGreater(window.semantic_canvas.yview()[0],0.)
+  self.root.geometry('980x720');self.root.update()
+  canvas=app.tab_scrolls['signal'].canvas
+  self.assertGreater(canvas.bbox('all')[3],canvas.winfo_height())
+  canvas.yview_moveto(1.);self.root.update()
+  self.assertGreater(canvas.yview()[0],0.)
 
 class SemanticTempoHTTPTests(unittest.TestCase):
  def test_semantic_tempo_http_route(self):

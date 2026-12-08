@@ -73,22 +73,18 @@ class ConnectionLayoutTests(unittest.TestCase):
                 for width in (980, 1360, 1920):
                     root.geometry(f"{width}x1000")
                     root.update_idletasks()
-                    sections = [app.sections[name] for name in ("MultiFunPlayer input", "ReStim output")]
-                    widgets = sections + [child for section in sections for child in section.body.winfo_children()]
+                    cards = [app.area_targets[name][1] for name in ("MultiFunPlayer input", "ReStim output")]
+                    widgets = cards + [child for card in cards for child in card.winfo_children()]
                     def geometry():
                         return [(w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height()) for w in widgets]
                     for var in (app.mfp_status, app.restim_status, app.prostate_status):
                         var.set("Disconnected")
-                    for section in sections:
-                        section.summary.set("Idle")
                     root.update_idletasks()
                     before = geometry()
                     for message in ("MFP stream disconnected: " + "very long error " * 30,
                                     "Receiving (WEBSOCKET)", "Listening; no L0 for 1234.5 s"):
                         for var in (app.mfp_status, app.restim_status, app.prostate_status):
                             var.set(message)
-                        for section in sections:
-                            section.summary.set(message)
                         root.update_idletasks()
                         self.assertEqual(geometry(), before, (width, message))
             finally:
