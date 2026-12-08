@@ -426,7 +426,14 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         name_box.grid(row=row_idx, column=0, sticky="w", padx=(0, 4), pady=4)
         ttk.Label(name_box, text=label).pack(anchor="w")
         blend_text = tk.StringVar()
-        ttk.Label(name_box, textvariable=blend_text, foreground="#4b5563", font=("TkDefaultFont", 8)).pack(anchor="w")
+        ttk.Label(
+            name_box,
+            textvariable=blend_text,
+            foreground="#4b5563",
+            font=("TkDefaultFont", 8),
+            wraplength=155,
+            justify="left",
+        ).pack(anchor="w")
         app._pulse_blend_labels.append(blend_text)
 
         def update_blend_note(
