@@ -19,6 +19,55 @@ from .envelope import EnvelopeChain, advance_lookup
 
 
 PRIMARY_PULSE_AXES = ("frequency", "pulse_frequency", "pulse_rise", "pulse_width")
+PULSE_BASE_SOURCES = (
+    "Ramp level",
+    "Speed",
+    "L0 position",
+    "Alpha",
+    "Beta",
+    "Volume",
+)
+# Strictly acyclic downstream routing per pulse channel (no self-reference or cycles).
+PULSE_CHANNEL_SOURCES = {
+    "frequency": PULSE_BASE_SOURCES,
+    "pulse_frequency": PULSE_BASE_SOURCES + ("Carrier (C0)",),
+    "pulse_rise": PULSE_BASE_SOURCES + ("Carrier (C0)", "Pulse freq (P0)"),
+    "pulse_width": PULSE_BASE_SOURCES + ("Carrier (C0)", "Pulse freq (P0)", "Pulse rise (P3)"),
+}
+# (primary_source, primary_invert, secondary_source, secondary_invert, default_mix_percent)
+PULSE_CHANNEL_DEFAULTS = {
+    "frequency": ("Ramp level", False, "Speed", False, 50.0),
+    "pulse_frequency": ("Speed", False, "Alpha", False, 33.0),
+    "pulse_rise": ("Ramp level", True, "Speed", True, 50.0),
+    "pulse_width": ("Speed", False, "L0 position", True, 33.0),
+}
+PULSE_SYMPHONY_PRESETS = {
+    "Balanced Classic": {
+        "frequency": ("Ramp level", False, "Speed", False, 50.0, 0.0),
+        "pulse_frequency": ("Speed", False, "Alpha", False, 33.0, 0.0),
+        "pulse_rise": ("Ramp level", True, "Speed", True, 50.0, 0.0),
+        "pulse_width": ("Speed", False, "L0 position", True, 33.0, 0.0),
+    },
+    "Contrary Motion": {
+        "frequency": ("Ramp level", False, "Speed", False, 25.0, 0.0),
+        "pulse_frequency": ("Speed", False, "Carrier (C0)", False, 30.0, 30.0),
+        "pulse_rise": ("Speed", True, "Volume", True, 35.0, 60.0),
+        "pulse_width": ("Ramp level", True, "Pulse freq (P0)", True, 30.0, 90.0),
+    },
+    "Call & Response": {
+        "frequency": ("L0 position", False, "Ramp level", False, 30.0, 0.0),
+        "pulse_frequency": ("Alpha", False, "Carrier (C0)", False, 35.0, 60.0),
+        "pulse_rise": ("L0 position", True, "Pulse freq (P0)", True, 35.0, 120.0),
+        "pulse_width": ("Beta", False, "Pulse rise (P3)", False, 30.0, 180.0),
+    },
+    "Anchored Groove": {
+        "frequency": ("Ramp level", False, "Volume", False, 15.0, 0.0),
+        "pulse_frequency": ("Speed", False, "Alpha", False, 15.0, 0.0),
+        "pulse_rise": ("Ramp level", True, "Speed", True, 15.0, 0.0),
+        "pulse_width": ("Speed", False, "L0 position", True, 15.0, 0.0),
+    },
+}
+# Legacy combined list preserved for compatibility with older saved settings / callers.
 PULSE_BLEND_SOURCES = (
     "Default",
     "Speed",
@@ -34,6 +83,31 @@ PULSE_BLEND_SOURCES = (
     "Pulse freq (P0)",
     "Pulse rise (P3)",
 )
+_LEGACY_INVERT_ALIASES = {
+    "Inv Speed": ("Speed", True),
+    "Inv L0": ("L0 position", True),
+    "Inv Ramp": ("Ramp level", True),
+}
+
+
+def normalize_pulse_source(
+    axis: str,
+    name: str,
+    *,
+    default_source: str,
+    default_invert: bool = False,
+) -> tuple[str, bool]:
+    """Normalize a legacy or explicit pulse driver name and validate acyclic routing."""
+    if name == "Default":
+        return default_source, default_invert
+    if name in _LEGACY_INVERT_ALIASES:
+        base, inv = _LEGACY_INVERT_ALIASES[name]
+    else:
+        base, inv = name, False
+    allowed = PULSE_CHANNEL_SOURCES.get(axis, PULSE_BASE_SOURCES)
+    if base not in allowed:
+        raise ValueError(f"unknown or circular source {name!r} for {axis}")
+    return base, inv
 # Output envelope axes: primary V0 then the primary pulse commands in
 # PRIMARY_PULSE_AXES order.  Off unless configure_envelopes() enables an axis.
 ENVELOPE_AXES = ("V0", "C0", "P0", "P3", "P1")
@@ -176,18 +250,38 @@ class VectorEngine:
         self.frequency_ramp_level = 1.0
         self.frequency_ramp_speed_ratio = 2.0
         self.frequency_blend_source = "Default"
+        self.frequency_primary_source = "Ramp level"
+        self.frequency_primary_invert = False
+        self.frequency_secondary_source = "Speed"
+        self.frequency_secondary_invert = False
+        self.frequency_mix_percent: float | None = None
         self.pulse_frequency_ratio = 3.0
         self.pulse_frequency_blend_source = "Default"
+        self.pulse_frequency_primary_source = "Speed"
+        self.pulse_frequency_primary_invert = False
+        self.pulse_frequency_secondary_source = "Alpha"
+        self.pulse_frequency_secondary_invert = False
+        self.pulse_frequency_mix_percent: float | None = None
         self.pulse_frequency_min = 0.40
         self.pulse_frequency_max = 0.95
         self._pulse_was_active = False
         self._pulse_active_since = now
         self.pulse_rise_ratio = 2.0
         self.pulse_rise_blend_source = "Default"
+        self.pulse_rise_primary_source = "Ramp level"
+        self.pulse_rise_primary_invert = True
+        self.pulse_rise_secondary_source = "Speed"
+        self.pulse_rise_secondary_invert = True
+        self.pulse_rise_mix_percent: float | None = None
         self.pulse_rise_min = 0.0
         self.pulse_rise_max = 0.80
         self.pulse_width_ratio = 3.0
         self.pulse_width_blend_source = "Default"
+        self.pulse_width_primary_source = "Speed"
+        self.pulse_width_primary_invert = False
+        self.pulse_width_secondary_source = "L0 position"
+        self.pulse_width_secondary_invert = True
+        self.pulse_width_mix_percent: float | None = None
         self.pulse_width_min = 0.10
         self.pulse_width_max = 0.45
         self._width_was_active = False
@@ -276,12 +370,70 @@ class VectorEngine:
                   frequency_blend_source: str = "Default",
                   pulse_frequency_blend_source: str = "Default",
                   pulse_rise_blend_source: str = "Default",
-                  pulse_width_blend_source: str = "Default") -> None:
+                  pulse_width_blend_source: str = "Default",
+                  frequency_primary_source: str | None = None,
+                  frequency_primary_invert: bool | None = None,
+                  frequency_secondary_source: str | None = None,
+                  frequency_secondary_invert: bool | None = None,
+                  frequency_mix_percent: float | None = None,
+                  pulse_frequency_primary_source: str | None = None,
+                  pulse_frequency_primary_invert: bool | None = None,
+                  pulse_frequency_secondary_source: str | None = None,
+                  pulse_frequency_secondary_invert: bool | None = None,
+                  pulse_frequency_mix_percent: float | None = None,
+                  pulse_rise_primary_source: str | None = None,
+                  pulse_rise_primary_invert: bool | None = None,
+                  pulse_rise_secondary_source: str | None = None,
+                  pulse_rise_secondary_invert: bool | None = None,
+                  pulse_rise_mix_percent: float | None = None,
+                  pulse_width_primary_source: str | None = None,
+                  pulse_width_primary_invert: bool | None = None,
+                  pulse_width_secondary_source: str | None = None,
+                  pulse_width_secondary_invert: bool | None = None,
+                  pulse_width_mix_percent: float | None = None) -> None:
         with self._lock:
-            for source_name in (frequency_blend_source, pulse_frequency_blend_source,
-                                pulse_rise_blend_source, pulse_width_blend_source):
-                if source_name not in PULSE_BLEND_SOURCES:
-                    raise ValueError(f"unknown blend source {source_name!r}")
+            resolved_channels = {}
+            channel_inputs = (
+                ("frequency", frequency_blend_source,
+                 frequency_primary_source, frequency_primary_invert,
+                 frequency_secondary_source, frequency_secondary_invert,
+                 frequency_mix_percent),
+                ("pulse_frequency", pulse_frequency_blend_source,
+                 pulse_frequency_primary_source, pulse_frequency_primary_invert,
+                 pulse_frequency_secondary_source, pulse_frequency_secondary_invert,
+                 pulse_frequency_mix_percent),
+                ("pulse_rise", pulse_rise_blend_source,
+                 pulse_rise_primary_source, pulse_rise_primary_invert,
+                 pulse_rise_secondary_source, pulse_rise_secondary_invert,
+                 pulse_rise_mix_percent),
+                ("pulse_width", pulse_width_blend_source,
+                 pulse_width_primary_source, pulse_width_primary_invert,
+                 pulse_width_secondary_source, pulse_width_secondary_invert,
+                 pulse_width_mix_percent),
+            )
+            for axis, legacy_sec, p_src, p_inv, s_src, s_inv, mix_pct in channel_inputs:
+                def_p_src, def_p_inv, def_s_src, def_s_inv, _ = PULSE_CHANNEL_DEFAULTS[axis]
+                allowed = PULSE_CHANNEL_SOURCES[axis]
+                if p_src is None:
+                    rp_src, rp_inv = def_p_src, (def_p_inv if p_inv is None else bool(p_inv))
+                else:
+                    if p_src not in allowed:
+                        raise ValueError(f"unknown or circular primary source {p_src!r} for {axis}")
+                    rp_src = p_src
+                    rp_inv = def_p_inv if p_inv is None else bool(p_inv)
+                if s_src is not None:
+                    if s_src not in allowed:
+                        raise ValueError(f"unknown or circular secondary source {s_src!r} for {axis}")
+                    rs_src = s_src
+                    rs_inv = def_s_inv if s_inv is None else bool(s_inv)
+                else:
+                    rs_src, rs_inv = normalize_pulse_source(
+                        axis, legacy_sec, default_source=def_s_src, default_invert=def_s_inv,
+                    )
+                    if s_inv is not None:
+                        rs_inv = bool(s_inv)
+                rmix = None if mix_pct is None else min(100.0, max(0.0, float(mix_pct)))
+                resolved_channels[axis] = (legacy_sec, rp_src, rp_inv, rs_src, rs_inv, rmix)
             if parameter_curves is not None:
                 self.parameter_curves = validate_parameter_curves(parameter_curves)
             prostate_mode = None if prostate_mode is None else MotionMode(prostate_mode)
@@ -309,22 +461,25 @@ class VectorEngine:
             self.volume_fall_seconds = min(5.0, max(0.0, float(volume_fall_seconds)))
             self.frequency_ramp_level = min(1.0, max(0.0, float(frequency_ramp_level)))
             self.frequency_ramp_speed_ratio = min(10.0, max(1.0, float(frequency_ramp_speed_ratio)))
-            self.frequency_blend_source = frequency_blend_source
             self.pulse_frequency_ratio = min(10.0, max(1.0, float(pulse_frequency_ratio)))
-            self.pulse_frequency_blend_source = pulse_frequency_blend_source
             low = min(1.0, max(0.0, float(pulse_frequency_min)))
             high = min(1.0, max(0.0, float(pulse_frequency_max)))
             self.pulse_frequency_min, self.pulse_frequency_max = sorted((low, high))
             self.pulse_rise_ratio = min(10.0, max(1.0, float(pulse_rise_ratio)))
-            self.pulse_rise_blend_source = pulse_rise_blend_source
             rise_low = min(1.0, max(0.0, float(pulse_rise_min)))
             rise_high = min(1.0, max(0.0, float(pulse_rise_max)))
             self.pulse_rise_min, self.pulse_rise_max = sorted((rise_low, rise_high))
             self.pulse_width_ratio = min(10.0, max(1.0, float(pulse_width_ratio)))
-            self.pulse_width_blend_source = pulse_width_blend_source
             width_low = min(1.0, max(0.0, float(pulse_width_min)))
             width_high = min(1.0, max(0.0, float(pulse_width_max)))
             self.pulse_width_min, self.pulse_width_max = sorted((width_low, width_high))
+            for axis, (legacy_sec, rp_src, rp_inv, rs_src, rs_inv, rmix) in resolved_channels.items():
+                setattr(self, f"{axis}_blend_source", legacy_sec)
+                setattr(self, f"{axis}_primary_source", rp_src)
+                setattr(self, f"{axis}_primary_invert", rp_inv)
+                setattr(self, f"{axis}_secondary_source", rs_src)
+                setattr(self, f"{axis}_secondary_invert", rs_inv)
+                setattr(self, f"{axis}_mix_percent", rmix)
             self.prostate_narrow_ratio = min(1.0, max(0.0, float(prostate_narrow_ratio)))
             self.prostate_arc_depth = min(1.0, max(0.0, float(prostate_arc_depth)))
             self.prostate_stroke_threshold = min(1.0, max(0.0, float(prostate_stroke_threshold)))
@@ -797,29 +952,30 @@ class VectorEngine:
             norm_l0 = min(1.0, max(0.0, output_l0))
             drivers = {
                 "Speed": norm_speed,
-                "Inv Speed": 1.0 - norm_speed,
                 "L0 position": norm_l0,
-                "Inv L0": 1.0 - norm_l0,
                 "Alpha": min(1.0, max(0.0, alpha)),
                 "Beta": min(1.0, max(0.0, beta)),
                 "Volume": min(1.0, max(0.0, output_volume / self.volume)) if self.volume > 1e-9 else 0.0,
                 "Ramp level": self.frequency_ramp_level,
-                "Inv Ramp": 1.0 - self.frequency_ramp_level,
-                "Carrier (C0)": min(1.0, max(0.0, self._diag.frequency)),
-                "Pulse freq (P0)": min(1.0, max(0.0, self._diag.pulse_frequency)),
-                "Pulse rise (P3)": min(1.0, max(0.0, self._diag.pulse_rise_time)),
             }
+            freq_p, freq_s = self._resolve_channel_pair("frequency", drivers)
             frequency = self._calculate_frequency(
-                scheduled_at, speed, drivers.get(self.frequency_blend_source))
+                scheduled_at, speed, freq_s, **({"primary": freq_p} if freq_p is not None else {}))
             drivers["Carrier (C0)"] = min(1.0, max(0.0, frequency))
+
+            pf_p, pf_s = self._resolve_channel_pair("pulse_frequency", drivers)
             pulse_frequency = self._calculate_pulse_frequency(
-                scheduled_at, speed, alpha, drivers.get(self.pulse_frequency_blend_source))
+                scheduled_at, speed, alpha, pf_s, **({"primary": pf_p} if pf_p is not None else {}))
             drivers["Pulse freq (P0)"] = min(1.0, max(0.0, pulse_frequency))
+
+            pr_p, pr_s = self._resolve_channel_pair("pulse_rise", drivers)
             pulse_rise_time = self._calculate_pulse_rise_time(
-                speed, drivers.get(self.pulse_rise_blend_source))
+                speed, pr_s, **({"primary": pr_p} if pr_p is not None else {}))
             drivers["Pulse rise (P3)"] = min(1.0, max(0.0, pulse_rise_time))
+
+            pw_p, pw_s = self._resolve_channel_pair("pulse_width", drivers)
             pulse_width = self._calculate_pulse_width(
-                scheduled_at, speed, output_l0, drivers.get(self.pulse_width_blend_source))
+                scheduled_at, speed, output_l0, pw_s, **({"primary": pw_p} if pw_p is not None else {}))
             prostate_segment = self._jitter_segment(
                 self._modified_segment(self._stroke_for_time(scheduled_at), scheduled_at), variation_depth)
             known_bounds = self._known_stroke_bounds
@@ -1356,25 +1512,58 @@ class VectorEngine:
         self._parameter_curve_live[name] = (drive, output, low, high)
         return output
 
+    def _resolve_channel_pair(
+        self, axis: str, drivers: dict[str, float]
+    ) -> tuple[float | None, float | None]:
+        """Resolve optional (primary, secondary) driver overrides for a pulse axis."""
+        def_p_src, def_p_inv, def_s_src, def_s_inv, _ = PULSE_CHANNEL_DEFAULTS[axis]
+        p_src = getattr(self, f"{axis}_primary_source")
+        p_inv = getattr(self, f"{axis}_primary_invert")
+        s_src = getattr(self, f"{axis}_secondary_source")
+        s_inv = getattr(self, f"{axis}_secondary_invert")
+
+        def _val(src: str, inv: bool, default_src: str, default_inv: bool) -> float | None:
+            if src == default_src and bool(inv) == bool(default_inv):
+                return None
+            raw = min(1.0, max(0.0, float(drivers.get(src, 0.0))))
+            return 1.0 - raw if inv else raw
+
+        return (
+            _val(p_src, p_inv, def_p_src, def_p_inv),
+            _val(s_src, s_inv, def_s_src, def_s_inv),
+        )
+
+    @staticmethod
+    def _blend_channel_values(
+        primary_val: float, secondary_val: float, ratio: float, mix_percent: float | None
+    ) -> float:
+        if mix_percent is None:
+            return (primary_val * (ratio - 1.0) + secondary_val) / ratio
+        mix = min(1.0, max(0.0, mix_percent / 100.0))
+        return primary_val * (1.0 - mix) + secondary_val * mix
+
     def _calculate_frequency(self, at_time: float, speed_percent: float,
-                             secondary: float | None = None) -> float:
+                             secondary: float | None = None,
+                             primary: float | None = None) -> float:
         speed = (speed_percent / 100.0
                  if self._recently_driven(at_time) else 0.0)
+        first = self.frequency_ramp_level if primary is None else min(1.0, max(0.0, primary))
         second = speed if secondary is None else min(1.0, max(0.0, secondary))
-        ratio = self.frequency_ramp_speed_ratio
-        value = min(1.0, max(0.0,
-            (self.frequency_ramp_level * (ratio - 1.0) + second) / ratio))
+        value = min(1.0, max(0.0, self._blend_channel_values(
+            first, second, self.frequency_ramp_speed_ratio, self.frequency_mix_percent)))
         return self._shape_parameter('frequency',
             scale_response(value, self.frequency_min, self.frequency_max), self.frequency_min, self.frequency_max)
 
     def _calculate_pulse_frequency(self, at_time: float, speed_percent: float,
-                                   alpha: float, secondary: float | None = None) -> float:
+                                   alpha: float, secondary: float | None = None,
+                                   primary: float | None = None) -> float:
         active = (self._recently_driven(at_time)
                   and speed_percent > 0.5 and alpha > 1e-6)
         speed = min(1.0, max(0.0, speed_percent / 100.0))
+        first = speed if primary is None else min(1.0, max(0.0, primary))
         second = min(1.0, max(0.0, alpha if secondary is None else secondary))
-        ratio = self.pulse_frequency_ratio
-        combined = (speed * (ratio - 1.0) + second) / ratio
+        combined = self._blend_channel_values(
+            first, second, self.pulse_frequency_ratio, self.pulse_frequency_mix_percent)
         if not active:
             self._pulse_was_active = False
             combined *= self.volume_rest_level
@@ -1391,24 +1580,28 @@ class VectorEngine:
             self.pulse_frequency_min, self.pulse_frequency_max)
 
     def _calculate_pulse_rise_time(self, speed_percent: float,
-                                   secondary: float | None = None) -> float:
+                                   secondary: float | None = None,
+                                   primary: float | None = None) -> float:
         inverted_ramp = 1.0 - self.frequency_ramp_level
         inverted_speed = 1.0 - min(1.0, max(0.0, speed_percent / 100.0))
+        first = inverted_ramp if primary is None else min(1.0, max(0.0, primary))
         second = inverted_speed if secondary is None else min(1.0, max(0.0, secondary))
-        ratio = self.pulse_rise_ratio
-        combined = (inverted_ramp * (ratio - 1.0) + second) / ratio
+        combined = self._blend_channel_values(
+            first, second, self.pulse_rise_ratio, self.pulse_rise_mix_percent)
         return self._shape_parameter('pulse_rise_time',
             self.pulse_rise_min + combined * (self.pulse_rise_max - self.pulse_rise_min),
             self.pulse_rise_min, self.pulse_rise_max)
 
     def _calculate_pulse_width(self, at_time: float, speed_percent: float,
-                               output_l0: float, secondary: float | None = None) -> float:
+                               output_l0: float, secondary: float | None = None,
+                               primary: float | None = None) -> float:
         active = self._recently_driven(at_time) and speed_percent > 0.5
         speed = min(1.0, max(0.0, speed_percent / 100.0))
         inverted_l0 = 1.0 - min(1.0, max(0.0, output_l0))
+        first = speed if primary is None else min(1.0, max(0.0, primary))
         second = inverted_l0 if secondary is None else min(1.0, max(0.0, secondary))
-        ratio = self.pulse_width_ratio
-        combined = (speed * (ratio - 1.0) + second) / ratio
+        combined = self._blend_channel_values(
+            first, second, self.pulse_width_ratio, self.pulse_width_mix_percent)
         if not active:
             self._width_was_active = False
             combined *= self.volume_rest_level

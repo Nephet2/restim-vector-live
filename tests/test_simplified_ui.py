@@ -82,34 +82,80 @@ class SimplifiedUITests(unittest.TestCase):
                 app.tab_buttons[key].master.winfo_width() + 2,
             )
 
-    def test_pulse_ratio_labels_lag_controls_and_help_tab(self):
+    def test_pulse_symphony_mixer_labels_acyclic_sources_and_layout(self):
+        from vector1a.engine import PRIMARY_PULSE_AXES, PULSE_CHANNEL_SOURCES
+
         app = self.app
         app.select_area("Frequency")
         self.root.update()
-        # Default Ratio=2 on C0 -> 50% Ramp / 50% Speed
-        self.assertEqual(app._pulse_blend_labels[0].get(), "50% Ramp / 50% Speed")
-        app.frequency_ratio.set(5)
-        app.frequency_blend_source.set("Volume")
-        self.root.update()
-        self.assertEqual(app._pulse_blend_labels[0].get(), "80% Ramp / 20% Volume")
 
-        # Lag (ms) spinboxes are directly present in the Pulse Channels card
+        # Default C0: 50% Ramp level / 50% Speed
+        self.assertEqual(app._pulse_blend_labels[0].get(), "50% Ramp level / 50% Speed")
+        app.frequency_primary_source.set("Volume")
+        app.frequency_primary_invert.set(True)
+        app.frequency_secondary_source.set("Alpha")
+        app.frequency_secondary_invert.set(True)
+        app.frequency_mix_percent.set(20)
+        app.frequency_offset_ms.set(80)
+        self.root.update()
+        self.assertEqual(app._pulse_blend_labels[0].get(), "80% Inv Volume / 20% Inv Alpha (+80 ms)")
+
+        # Combobox source lists are strictly downstream-only (no self-reference or cycles)
         pulse_card = app.area_targets["Frequency"][1]
+        combos = [w for w in self.descendants(pulse_card) if w.winfo_class() == "TCombobox"]
+        for axis in PRIMARY_PULSE_AXES:
+            allowed = set(PULSE_CHANNEL_SOURCES[axis])
+            matching = [
+                set(cb.cget("values"))
+                for cb in combos
+                if str(cb.cget("textvariable")) in (
+                    str(getattr(app, f"{axis}_primary_source")),
+                    str(getattr(app, f"{axis}_secondary_source")),
+                )
+            ]
+            self.assertEqual(len(matching), 2)
+            for values in matching:
+                self.assertEqual(values, allowed)
+
+        self.assertNotIn("Carrier (C0)", PULSE_CHANNEL_SOURCES["frequency"])
+        self.assertNotIn("Pulse freq (P0)", PULSE_CHANNEL_SOURCES["pulse_frequency"])
+        self.assertNotIn("Pulse rise (P3)", PULSE_CHANNEL_SOURCES["pulse_rise"])
+
+        # Lag (ms) and Sec Mix % spinboxes exist inside the Pulse Channels card
         spin_vars = {
             str(w.cget("textvariable"))
             for w in self.descendants(pulse_card)
             if w.winfo_class() == "TSpinbox"
         }
-        for axis in ("frequency", "pulse_frequency", "pulse_rise", "pulse_width"):
+        for axis in PRIMARY_PULSE_AXES:
             self.assertIn(str(getattr(app, f"{axis}_offset_ms")), spin_vars)
+            self.assertIn(str(getattr(app, f"{axis}_mix_percent")), spin_vars)
 
-        # Pulse guide opens the dedicated Ratio & Lag help tab
+        # Symphony preset applies roles, inversions, mix %, and staggered lags
+        app.apply_pulse_symphony_preset("Contrary Motion")
+        self.root.update()
+        self.assertEqual(app.pulse_rise_primary_source.get(), "Speed")
+        self.assertTrue(app.pulse_rise_primary_invert.get())
+        self.assertEqual(app.pulse_rise_secondary_source.get(), "Volume")
+        self.assertTrue(app.pulse_rise_secondary_invert.get())
+        self.assertEqual(app.pulse_rise_mix_percent.get(), 35.0)
+        self.assertEqual(app.pulse_rise_offset_ms.get(), 60.0)
+
+        # Fits cleanly at both 980x720 and 1360x900
+        for size in ("980x720", "1360x900"):
+            self.root.geometry(size)
+            self.root.update()
+            for widget in pulse_card.winfo_children():
+                with self.subTest(size=size, widget=widget.winfo_class()):
+                    self.assertLessEqual(widget.winfo_x() + widget.winfo_width(), pulse_card.winfo_width() + 2)
+
+        # Guide opens the Symphony Mix & Lag help tab
         app.show_pulse_guide()
         self.root.update()
         self.assertEqual(app._help_window.notebook.index("current"), 4)
         app._help_window.window.destroy()
 
-    def test_engine_custom_blend_sources_couple_parameters(self):
+    def test_engine_symphony_mixer_full_range_invert_and_acyclic_validation(self):
         from vector1a.engine import VectorEngine
         from vector1a.motion import MotionMode, MotionParameters
 
@@ -118,28 +164,43 @@ class SimplifiedUITests(unittest.TestCase):
         engine.configure(
             rate_hz=50, lookahead_seconds=0.1, volume=0.8,
             mode=MotionMode.CIRCULAR, params=MotionParameters(),
-            pulse_frequency_ratio=1.0,  # Ratio 1 -> 100% secondary driver
-            pulse_frequency_min=0.0, pulse_frequency_max=1.0,
-            pulse_frequency_blend_source="Inv L0",
-            pulse_width_ratio=1.0,
-            pulse_width_min=0.0, pulse_width_max=1.0,
-            pulse_width_blend_source="Carrier (C0)",
             frequency_min=0.72, frequency_max=0.72,
+            # 0% mix -> 100% Primary (inverted L0 position = 0.75)
+            pulse_frequency_primary_source="L0 position",
+            pulse_frequency_primary_invert=True,
+            pulse_frequency_secondary_source="Carrier (C0)",
+            pulse_frequency_mix_percent=0.0,
+            pulse_frequency_min=0.0, pulse_frequency_max=1.0,
+            # 20% mix -> 80% Primary (Inv Speed: 1.0 - 1.0 = 0.0) / 20% Secondary (Carrier C0 = 0.72)
+            pulse_width_primary_source="Speed",
+            pulse_width_primary_invert=True,
+            pulse_width_secondary_source="Carrier (C0)",
+            pulse_width_secondary_invert=False,
+            pulse_width_mix_percent=20.0,
+            pulse_width_min=0.0, pulse_width_max=1.0,
         )
         engine.resume()
         engine.receive_l0(0.25, received_at=0.0)
         engine.step(0.0, 0.1)
         self.assertEqual(len(samples), 1)
-        # Pulse width couples to Carrier (0.72); Pulse freq couples to Inv L0 (0.75) gated by ramp/rest
-        self.assertAlmostEqual(samples[0].pulse_width, 0.72 * engine.volume_rest_level, places=4)
         self.assertAlmostEqual(samples[0].pulse_frequency, 0.75 * engine.volume_rest_level, places=4)
+        self.assertAlmostEqual(samples[0].pulse_width, (0.20 * 0.72) * engine.volume_rest_level, places=4)
 
-        with self.assertRaises(ValueError):
-            engine.configure(
-                rate_hz=50, lookahead_seconds=0.1, volume=0.8,
-                mode=MotionMode.CIRCULAR, params=MotionParameters(),
-                frequency_blend_source="InvalidDriver",
-            )
+        # Reject self-reference and downstream cycles on both Primary and Secondary
+        for bad_kwargs in (
+            {"frequency_blend_source": "InvalidDriver"},
+            {"frequency_secondary_source": "Carrier (C0)"},
+            {"pulse_frequency_primary_source": "Pulse freq (P0)"},
+            {"pulse_frequency_secondary_source": "Pulse rise (P3)"},
+            {"pulse_rise_secondary_source": "Pulse rise (P3)"},
+        ):
+            with self.subTest(bad_kwargs=bad_kwargs):
+                with self.assertRaises(ValueError):
+                    engine.configure(
+                        rate_hz=50, lookahead_seconds=0.1, volume=0.8,
+                        mode=MotionMode.CIRCULAR, params=MotionParameters(),
+                        **bad_kwargs,
+                    )
 
 
 if __name__ == "__main__":

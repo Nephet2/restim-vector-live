@@ -8,7 +8,17 @@ import threading
 from collections import deque
 from tkinter import filedialog, messagebox, ttk
 
-from .engine import ENVELOPE_MAX_TAU, PRIMARY_PULSE_AXES, PULSE_BLEND_SOURCES, OutputSample, VectorEngine
+from .engine import (
+    ENVELOPE_MAX_TAU,
+    PRIMARY_PULSE_AXES,
+    PULSE_BLEND_SOURCES,
+    PULSE_CHANNEL_DEFAULTS,
+    PULSE_CHANNEL_SOURCES,
+    PULSE_SYMPHONY_PRESETS,
+    OutputSample,
+    VectorEngine,
+    normalize_pulse_source,
+)
 from .envelope import COMPENSATION_MODES
 from .range_bar import RangeBar
 from .parameter_curves import (default_curves, validate_parameter_curves,
@@ -428,6 +438,14 @@ class VectorApp:
         self.pulse_width_min = tk.DoubleVar(value=0.10)
         self.pulse_width_max = tk.DoubleVar(value=0.45)
         self.send_pulse_width = tk.BooleanVar(value=True)
+        self.pulse_symphony_preset = tk.StringVar(value="Balanced Classic")
+        for axis in PRIMARY_PULSE_AXES:
+            def_p_src, def_p_inv, def_s_src, def_s_inv, def_mix = PULSE_CHANNEL_DEFAULTS[axis]
+            setattr(self, f"{axis}_primary_source", tk.StringVar(value=def_p_src))
+            setattr(self, f"{axis}_primary_invert", tk.BooleanVar(value=def_p_inv))
+            setattr(self, f"{axis}_secondary_source", tk.StringVar(value=def_s_src))
+            setattr(self, f"{axis}_secondary_invert", tk.BooleanVar(value=def_s_inv))
+            setattr(self, f"{axis}_mix_percent", tk.DoubleVar(value=def_mix))
         self.prostate_narrow_ratio = tk.DoubleVar(value=1.0)
         self.prostate_arc_depth = tk.DoubleVar(value=0.25)
         self.prostate_threshold = tk.DoubleVar(value=0.25)
@@ -953,25 +971,26 @@ class VectorApp:
                 "• Custom lets you draw per-electrode curves.\n\n"
                 "Top Focus weights E1–E4 (glans/shaft/lower/root); Bottom Focus remaps secondary Alpha excursion."
             )),
-            ("Pulse Ratios & Lag", (
-                "How Ratio (1–10) works:\n"
-                "Each pulse channel blends a Primary driver with a Secondary ('Blend with') driver:\n"
-                "  Output = (Primary × (Ratio − 1) + Secondary) / Ratio\n\n"
-                "• Ratio = 1 → 100% Secondary driver (0% Primary)\n"
-                "• Ratio = 2 → 50% Primary / 50% Secondary\n"
-                "• Ratio = 5 → 80% Primary / 20% Secondary\n"
-                "• Ratio = 10 → 90% Primary / 10% Secondary\n\n"
-                "Default drivers per channel:\n"
-                "• Carrier frequency (C0): Primary = Ramp level, Secondary = Speed\n"
-                "• Pulse frequency (P0): Primary = Speed, Secondary = Alpha\n"
-                "• Pulse rise time (P3): Primary = Inv Ramp, Secondary = Inv Speed\n"
-                "• Pulse width (P1): Primary = Speed, Secondary = Inv L0\n\n"
-                "Blend with (Secondary driver):\n"
-                "Use the 'Blend with' selector to couple a channel to another parameter instead of its default "
-                "(e.g., Volume, L0 position, Carrier C0, Pulse freq P0, or Pulse rise P3).\n\n"
+            ("Symphony Mix & Lag", (
+                "Each pulse channel plays a musical role in the mix:\n"
+                "• Carrier (C0) — Pitch / Tone (long emotional arc & brightness)\n"
+                "• Pulse freq (P0) — Rhythm / Subdivision (pulse tempo)\n"
+                "• Pulse rise (P3) — Attack / Articulation (low = crisp pluck, high = soft swell)\n"
+                "• Pulse width (P1) — Body / Sustain (narrow = tight, wide = warm & full)\n\n"
+                "Primary & Secondary (+ Inv):\n"
+                "• Primary sets the channel's foundation role; Secondary adds variety or accent.\n"
+                "• Tick Inv on either side to invert (1 − x) for contrary motion / ducking\n"
+                "  (e.g., tightening Attack or Width as Speed rises so climaxes stay crisp).\n"
+                "• Cross-channel links only flow downstream (C0 → P0 → P3 → P1) so a channel\n"
+                "  never blends into itself or creates feedback loops.\n\n"
+                "Sec Mix % (0–100%):\n"
+                "• 0% = 100% Primary (pure foundation)\n"
+                "• 20% = 80% Primary / 20% Secondary\n"
+                "• 50% = equal 50 / 50 duet\n"
+                "• 100% = 100% Secondary\n\n"
                 "Lag (ms):\n"
-                "Shifts a channel in time relative to motion (−500 to +500 ms within look-ahead).\n"
-                "Positive (+ ms) delays/lags the channel behind the stroke; negative (− ms) leads ahead."
+                "Shifts the whole channel in time (−500 to +500 ms within look-ahead).\n"
+                "Positive (+ ms) delays a section's entrance; negative (− ms) anticipates ahead."
             )),
         ]
         if self._help_window is not None and self._help_window.window.winfo_exists():
@@ -1735,6 +1754,17 @@ class VectorApp:
             pf_min, pf_max = self.pulse_frequency_min.get(), self.pulse_frequency_max.get()
             rise_min, rise_max = self.pulse_rise_min.get(), self.pulse_rise_max.get()
             width_min, width_max = self.pulse_width_min.get(), self.pulse_width_max.get()
+            pulse_mixer_kwargs = {}
+            for axis in PRIMARY_PULSE_AXES:
+                mix_pct = min(100.0, max(0.0, float(getattr(self, f"{axis}_mix_percent").get())))
+                ratio_var = getattr(self, f"{axis}_ratio")
+                ratio_var.set(round(100.0 / max(10.0, mix_pct), 2) if mix_pct > 0 else 10.0)
+                pulse_mixer_kwargs[f"{axis}_primary_source"] = getattr(self, f"{axis}_primary_source").get()
+                pulse_mixer_kwargs[f"{axis}_primary_invert"] = bool(getattr(self, f"{axis}_primary_invert").get())
+                pulse_mixer_kwargs[f"{axis}_secondary_source"] = getattr(self, f"{axis}_secondary_source").get()
+                pulse_mixer_kwargs[f"{axis}_secondary_invert"] = bool(getattr(self, f"{axis}_secondary_invert").get())
+                pulse_mixer_kwargs[f"{axis}_mix_percent"] = mix_pct
+
             self.engine.configure(rate_hz=self.rate.get(), lookahead_seconds=self.lookahead.get(),
                                   volume=self.volume.get(), mode=selected, params=params,
                                   dynamic_volume=self.dynamic_volume.get(),
@@ -1780,7 +1810,8 @@ class VectorApp:
                                   frequency_blend_source=self.frequency_blend_source.get(),
                                   pulse_frequency_blend_source=self.pulse_frequency_blend_source.get(),
                                   pulse_rise_blend_source=self.pulse_rise_blend_source.get(),
-                                  pulse_width_blend_source=self.pulse_width_blend_source.get())
+                                  pulse_width_blend_source=self.pulse_width_blend_source.get(),
+                                  **pulse_mixer_kwargs)
             self.engine.configure_envelopes(self._envelope_settings())
             self.engine.configure_modifier(
                 enabled=self.modifier_enabled.get(),
@@ -2738,6 +2769,22 @@ class VectorApp:
         "pulse_width_blend_source",
     )
 
+    def apply_pulse_symphony_preset(self, preset_name: str | None = None) -> None:
+        """Populate pulse channel Primary/Secondary/Inv/Mix/Lag from a Symphony preset."""
+        name = preset_name or self.pulse_symphony_preset.get()
+        spec = PULSE_SYMPHONY_PRESETS.get(name)
+        if spec is None:
+            return
+        self.pulse_symphony_preset.set(name)
+        for axis, (p_src, p_inv, s_src, s_inv, mix_pct, lag_ms) in spec.items():
+            getattr(self, f"{axis}_primary_source").set(p_src)
+            getattr(self, f"{axis}_primary_invert").set(p_inv)
+            getattr(self, f"{axis}_secondary_source").set(s_src)
+            getattr(self, f"{axis}_secondary_invert").set(s_inv)
+            getattr(self, f"{axis}_mix_percent").set(mix_pct)
+            getattr(self, f"{axis}_offset_ms").set(lag_ms)
+        self.applier.commit()
+
     def _load_settings(self) -> bool:
         raw = load_settings()
         decoded = self._settings_codec().decode(raw)
@@ -2755,24 +2802,85 @@ class VectorApp:
             self.authored_routing_mode.set(decoded.routing_mode)
         for name, value in decoded.selections.items():
             getattr(self, name).set(value)
-        if isinstance(raw, dict):
-            for field in self.OPTIONAL_BLEND_FIELDS:
-                val = raw.get(field)
-                if val in PULSE_BLEND_SOURCES and hasattr(self, field):
-                    getattr(self, field).set(val)
+        for axis in PRIMARY_PULSE_AXES:
+            mix_var = getattr(self, f"{axis}_mix_percent", None)
+            if mix_var is None:
+                continue
+            def_p_src, def_p_inv, def_s_src, def_s_inv, def_mix = PULSE_CHANNEL_DEFAULTS[axis]
+            allowed = PULSE_CHANNEL_SOURCES[axis]
+            try:
+                ratio_val = max(1.0, float(getattr(self, f"{axis}_ratio").get()))
+                mix_pct = float(round(100.0 / ratio_val))
+            except (TypeError, ValueError, tk.TclError):
+                mix_pct = def_mix
+            if isinstance(raw, dict):
+                saved_mix = raw.get(f"{axis}_mix_percent")
+                if isinstance(saved_mix, (int, float)) and 0.0 <= float(saved_mix) <= 100.0:
+                    mix_pct = float(saved_mix)
+                p_src = raw.get(f"{axis}_primary_source")
+                if p_src in allowed:
+                    getattr(self, f"{axis}_primary_source").set(p_src)
+                if isinstance(raw.get(f"{axis}_primary_invert"), bool):
+                    getattr(self, f"{axis}_primary_invert").set(raw[f"{axis}_primary_invert"])
+                s_src = raw.get(f"{axis}_secondary_source")
+                if s_src in allowed:
+                    getattr(self, f"{axis}_secondary_source").set(s_src)
+                    if isinstance(raw.get(f"{axis}_secondary_invert"), bool):
+                        getattr(self, f"{axis}_secondary_invert").set(raw[f"{axis}_secondary_invert"])
+                else:
+                    legacy_val = raw.get(f"{axis}_blend_source")
+                    if legacy_val in PULSE_BLEND_SOURCES:
+                        try:
+                            norm_s, norm_inv = normalize_pulse_source(
+                                axis, legacy_val, default_source=def_s_src, default_invert=def_s_inv,
+                            )
+                            getattr(self, f"{axis}_secondary_source").set(norm_s)
+                            getattr(self, f"{axis}_secondary_invert").set(norm_inv)
+                        except ValueError:
+                            pass
+                if getattr(self, f"{axis}_primary_source").get() not in allowed:
+                    getattr(self, f"{axis}_primary_source").set(def_p_src)
+                    getattr(self, f"{axis}_primary_invert").set(def_p_inv)
+            mix_var.set(mix_pct)
         return decoded.first_run
 
     def _save_settings(self) -> None:
         codec = self._settings_codec()
+        for axis in PRIMARY_PULSE_AXES:
+            mix_var = getattr(self, f"{axis}_mix_percent", None)
+            if mix_var is None:
+                continue
+            try:
+                mix_pct = min(100.0, max(0.0, float(mix_var.get())))
+                ratio_var = getattr(self, f"{axis}_ratio")
+                float(ratio_var.get())
+            except (TypeError, ValueError, tk.TclError):
+                continue
+            ratio_var.set(round(100.0 / max(10.0, mix_pct), 2) if mix_pct > 0 else 10.0)
         selections = {name: getattr(self, name).get() for name in codec.selection_names}
         values = codec.encode(
             {name: getattr(self, name).get() for name in codec.fields},
             {attr: getattr(self, attr) for attr in STATE_KEYS.values()},
             self.axis_router.enabled_axes(), self.authored_routing_mode.get(), selections)
-        for field in self.OPTIONAL_BLEND_FIELDS:
-            var = getattr(self, field, None)
-            if var is not None and var.get() != "Default":
-                values[field] = var.get()
+        for axis in PRIMARY_PULSE_AXES:
+            if getattr(self, f"{axis}_mix_percent", None) is None:
+                continue
+            def_p_src, def_p_inv, def_s_src, def_s_inv, def_mix = PULSE_CHANNEL_DEFAULTS[axis]
+            p_src = getattr(self, f"{axis}_primary_source").get()
+            p_inv = bool(getattr(self, f"{axis}_primary_invert").get())
+            s_src = getattr(self, f"{axis}_secondary_source").get()
+            s_inv = bool(getattr(self, f"{axis}_secondary_invert").get())
+            mix_pct = float(getattr(self, f"{axis}_mix_percent").get())
+            if p_src != def_p_src:
+                values[f"{axis}_primary_source"] = p_src
+            if p_inv != def_p_inv:
+                values[f"{axis}_primary_invert"] = p_inv
+            if s_src != def_s_src:
+                values[f"{axis}_secondary_source"] = s_src
+            if s_inv != def_s_inv:
+                values[f"{axis}_secondary_invert"] = s_inv
+            if abs(mix_pct - def_mix) > 1e-6:
+                values[f"{axis}_mix_percent"] = mix_pct
         save_settings(values)
 
     def _director_profile_fields(self, kind: str) -> tuple:

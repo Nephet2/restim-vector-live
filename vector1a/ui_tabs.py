@@ -6,7 +6,12 @@ import tkinter as tk
 from tkinter import ttk
 
 from .diagnostics_panel import DiagnosticsPanel
-from .engine import ENVELOPE_MAX_TAU, PRIMARY_PULSE_AXES, PULSE_BLEND_SOURCES
+from .engine import (
+    ENVELOPE_MAX_TAU,
+    PRIMARY_PULSE_AXES,
+    PULSE_CHANNEL_SOURCES,
+    PULSE_SYMPHONY_PRESETS,
+)
 from .envelope import COMPENSATION_MODES
 from .fourphase import ELECTRODE_ORDERS, SPATIAL_MODELS
 from .motion import numbered_mode_box, prostate_mode_box
@@ -367,109 +372,140 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     """Tab 3: Pulse channels table, Spatial model settings, Prostate, and Advanced DSP panels."""
     body.columnconfigure(0, weight=1)
 
-    # 1. Unified 4-Channel Pulse Table (with Ratio explanation, secondary driver, and Lag ms)
-    pulse_card = _card(body, "Pulse Channels (Carrier & Pulse Shaping)", 0, 0)
+    # 1. Unified 4-Channel Symphony Pulse Table (Primary/Secondary + Inv, Sec Mix %, Lag ms)
+    pulse_card = _card(body, "Pulse Channels — Symphony Mixer (Carrier & Pulse Shaping)", 0, 0)
     app.area_targets["Frequency"] = ("signal", pulse_card)
     pulse_card.columnconfigure(2, weight=1)
 
     header_specs = (
-        ("Channel & blend", None),
+        ("Channel & mix", "Shows each channel's musical role and live Primary / Secondary split."),
         ("Send", None),
         ("Range (0–1)", None),
         ("Min", None),
         ("Max", None),
-        ("Blend with", "Optional secondary parameter blended with the channel's primary driver (Default keeps standard behavior)."),
-        ("Ratio", "Blend weighting (1–10): Primary weight = (Ratio − 1) / Ratio; Secondary = 1 / Ratio. Ratio 1 = 100% Blend-with; Ratio 2 = 50/50; Ratio 10 = 90/10."),
-        ("Lag (ms)", "Time shift in milliseconds (−500 to +500 ms). Positive delays/lags behind motion; negative leads ahead."),
+        ("Primary (base)", "Foundation driver for this channel. Tick Inv to invert (1 − x) for contrary motion."),
+        ("Secondary (variety)", "Accent/variety driver. Upstream channels only (no self-feedback or cycles). Tick Inv to invert."),
+        ("Sec Mix %", "0% = 100% Primary; 20% = 80% Primary / 20% Secondary; 100% = 100% Secondary."),
+        ("Lag (ms)", "Time shift (−500 to +500 ms). + delays channel entry; − anticipates ahead."),
         ("Live", None),
     )
     for col, (title, tip) in enumerate(header_specs):
         hdr = ttk.Frame(pulse_card)
-        hdr.grid(row=0, column=col, sticky="w", padx=(0, 6), pady=(0, 4))
+        hdr.grid(row=0, column=col, sticky="w", padx=(0, 5), pady=(0, 4))
         ttk.Label(hdr, text=title, font=("TkDefaultFont", 9, "bold")).pack(side="left")
         if tip:
             add_help_badge(hdr, tip).pack(side="left")
 
     channel_specs = (
-        ("Carrier frequency (C0)", "Ramp", "Speed", app.send_frequency, app.frequency_min, app.frequency_max,
-         app.frequency_blend_source, app.frequency_ratio, app.frequency_offset_ms, "frequency_bar", "frequency_value"),
-        ("Pulse frequency (P0)", "Speed", "Alpha", app.send_pulse_frequency, app.pulse_frequency_min, app.pulse_frequency_max,
-         app.pulse_frequency_blend_source, app.pulse_frequency_ratio, app.pulse_frequency_offset_ms, "pulse_frequency_bar", "pulse_frequency_value"),
-        ("Pulse rise time (P3)", "Inv Ramp", "Inv Speed", app.send_pulse_rise, app.pulse_rise_min, app.pulse_rise_max,
-         app.pulse_rise_blend_source, app.pulse_rise_ratio, app.pulse_rise_offset_ms, "pulse_rise_bar", "pulse_rise_value"),
-        ("Pulse width (P1)", "Speed", "Inv L0", app.send_pulse_width, app.pulse_width_min, app.pulse_width_max,
-         app.pulse_width_blend_source, app.pulse_width_ratio, app.pulse_width_offset_ms, "pulse_width_bar", "pulse_width_value"),
+        ("frequency", "Carrier freq (C0) · Pitch", app.send_frequency, app.frequency_min, app.frequency_max, "frequency_bar", "frequency_value"),
+        ("pulse_frequency", "Pulse freq (P0) · Rhythm", app.send_pulse_frequency, app.pulse_frequency_min, app.pulse_frequency_max, "pulse_frequency_bar", "pulse_frequency_value"),
+        ("pulse_rise", "Pulse rise (P3) · Attack", app.send_pulse_rise, app.pulse_rise_min, app.pulse_rise_max, "pulse_rise_bar", "pulse_rise_value"),
+        ("pulse_width", "Pulse width (P1) · Sustain", app.send_pulse_width, app.pulse_width_min, app.pulse_width_max, "pulse_width_bar", "pulse_width_value"),
     )
+
+    def _add_driver_cell(col: int, row: int, src_var, inv_var, allowed_sources: tuple[str, ...]) -> None:
+        cell = ttk.Frame(pulse_card)
+        cell.grid(row=row, column=col, sticky="w", padx=(0, 5))
+        cb = ttk.Combobox(cell, textvariable=src_var, values=allowed_sources, state="readonly", width=11)
+        cb.pack(side="left")
+        app.applier.bind_combobox(cb)
+        inv_chk = ttk.Checkbutton(cell, text="Inv", variable=inv_var, command=lambda: app.applier.commit())
+        inv_chk.pack(side="left", padx=(2, 0))
+
     app._pulse_blend_labels = []
-    for row_idx, (label, primary_name, default_sec, send_var, min_var, max_var, blend_var, ratio_var, lag_var, bar_attr, val_attr) in enumerate(channel_specs, start=1):
+    for row_idx, (axis, label, send_var, min_var, max_var, bar_attr, val_attr) in enumerate(channel_specs, start=1):
+        p_src_var = getattr(app, f"{axis}_primary_source")
+        p_inv_var = getattr(app, f"{axis}_primary_invert")
+        s_src_var = getattr(app, f"{axis}_secondary_source")
+        s_inv_var = getattr(app, f"{axis}_secondary_invert")
+        mix_var = getattr(app, f"{axis}_mix_percent")
+        lag_var = getattr(app, f"{axis}_offset_ms")
+        allowed_sources = PULSE_CHANNEL_SOURCES[axis]
+
         name_box = ttk.Frame(pulse_card)
-        name_box.grid(row=row_idx, column=0, sticky="w", padx=(0, 6), pady=4)
+        name_box.grid(row=row_idx, column=0, sticky="w", padx=(0, 5), pady=4)
         ttk.Label(name_box, text=label).pack(anchor="w")
         blend_text = tk.StringVar()
         ttk.Label(name_box, textvariable=blend_text, foreground="#4b5563", font=("TkDefaultFont", 8)).pack(anchor="w")
         app._pulse_blend_labels.append(blend_text)
 
-        def update_blend_note(*_args, bv=blend_var, rv=ratio_var, out=blend_text, pn=primary_name, ds=default_sec):
+        def update_blend_note(
+            *_args,
+            ps=p_src_var,
+            pi=p_inv_var,
+            ss=s_src_var,
+            si=s_inv_var,
+            mv=mix_var,
+            lv=lag_var,
+            out=blend_text,
+        ):
             try:
-                r = max(1.0, float(rv.get()))
+                sec_pct = round(min(100.0, max(0.0, float(mv.get()))))
             except (tk.TclError, ValueError):
-                r = 1.0
-            sec = ds if bv.get() == "Default" else bv.get()
-            p_pct = round(((r - 1.0) / r) * 100)
-            s_pct = 100 - p_pct
-            out.set(f"{p_pct}% {pn} / {s_pct}% {sec}")
+                sec_pct = 0
+            pri_pct = 100 - sec_pct
+            p_label = f"Inv {ps.get()}" if pi.get() else ps.get()
+            s_label = f"Inv {ss.get()}" if si.get() else ss.get()
+            try:
+                lag_val = round(float(lv.get()))
+            except (tk.TclError, ValueError):
+                lag_val = 0
+            lag_suffix = f" ({lag_val:+d} ms)" if lag_val else ""
+            out.set(f"{pri_pct}% {p_label} / {sec_pct}% {s_label}{lag_suffix}")
 
-        blend_var.trace_add("write", update_blend_note)
-        ratio_var.trace_add("write", update_blend_note)
+        for var in (p_src_var, p_inv_var, s_src_var, s_inv_var, mix_var, lag_var):
+            var.trace_add("write", update_blend_note)
         update_blend_note()
 
         ttk.Checkbutton(
             pulse_card, variable=send_var,
             command=lambda: (app._save_settings(), app._update_output_axes()),
-        ).grid(row=row_idx, column=1, sticky="w", padx=(0, 6))
+        ).grid(row=row_idx, column=1, sticky="w", padx=(0, 4))
 
-        bar = RangeBar(pulse_card, width=210, minimum_var=min_var, maximum_var=max_var, command=lambda: app.applier.commit())
-        bar.grid(row=row_idx, column=2, sticky="ew", padx=(0, 8), pady=4)
+        bar = RangeBar(pulse_card, width=145, minimum_var=min_var, maximum_var=max_var, command=lambda: app.applier.commit())
+        bar.grid(row=row_idx, column=2, sticky="ew", padx=(0, 6), pady=4)
         setattr(app, bar_attr, bar)
 
         min_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=min_var, width=5)
-        min_sp.grid(row=row_idx, column=3, padx=(0, 4))
+        min_sp.grid(row=row_idx, column=3, padx=(0, 3))
         app.applier.bind_spinbox(min_sp)
 
         max_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=max_var, width=5)
-        max_sp.grid(row=row_idx, column=4, padx=(0, 4))
+        max_sp.grid(row=row_idx, column=4, padx=(0, 5))
         app.applier.bind_spinbox(max_sp)
 
-        blend_cb = ttk.Combobox(pulse_card, textvariable=blend_var, values=PULSE_BLEND_SOURCES, state="readonly", width=13)
-        blend_cb.grid(row=row_idx, column=5, padx=(0, 6))
-        app.applier.bind_combobox(blend_cb)
+        _add_driver_cell(5, row_idx, p_src_var, p_inv_var, allowed_sources)
+        _add_driver_cell(6, row_idx, s_src_var, s_inv_var, allowed_sources)
 
-        ratio_sp = ttk.Spinbox(pulse_card, from_=1, to=10, increment=1, textvariable=ratio_var, width=4)
-        ratio_sp.grid(row=row_idx, column=6, padx=(0, 6))
-        app.applier.bind_spinbox(ratio_sp)
+        mix_sp = ttk.Spinbox(pulse_card, from_=0, to=100, increment=5, textvariable=mix_var, width=4)
+        mix_sp.grid(row=row_idx, column=7, padx=(0, 5))
+        app.applier.bind_spinbox(mix_sp)
 
-        lag_sp = ttk.Spinbox(pulse_card, from_=-500, to=500, increment=10, textvariable=lag_var, width=6)
-        lag_sp.grid(row=row_idx, column=7, padx=(0, 6))
+        lag_sp = ttk.Spinbox(pulse_card, from_=-500, to=500, increment=10, textvariable=lag_var, width=5)
+        lag_sp.grid(row=row_idx, column=8, padx=(0, 5))
         app.applier.bind_spinbox(lag_sp)
 
         val_var = tk.StringVar(value="0.0000")
         setattr(app, val_attr, val_var)
-        ttk.Label(pulse_card, textvariable=val_var, width=7, font=("TkDefaultFont", 9, "bold")).grid(
-            row=row_idx, column=8, sticky="e"
+        ttk.Label(pulse_card, textvariable=val_var, width=6, font=("TkDefaultFont", 9, "bold")).grid(
+            row=row_idx, column=9, sticky="e"
         )
 
     ramp_row = ttk.Frame(pulse_card)
-    ramp_row.grid(row=5, column=0, columnspan=9, sticky="ew", pady=(6, 0))
-    ttk.Label(ramp_row, text="Carrier frequency ramp level:").pack(side="left")
-    ramp_sp = ttk.Spinbox(ramp_row, from_=0, to=1, increment=0.05, textvariable=app.frequency_ramp_level, width=7)
-    ramp_sp.pack(side="left", padx=6)
+    ramp_row.grid(row=5, column=0, columnspan=10, sticky="ew", pady=(6, 0))
+    ttk.Label(ramp_row, text="Carrier ramp level:").pack(side="left")
+    ramp_sp = ttk.Spinbox(ramp_row, from_=0, to=1, increment=0.05, textvariable=app.frequency_ramp_level, width=6)
+    ramp_sp.pack(side="left", padx=(4, 14))
     app.applier.bind_spinbox(ramp_sp)
-    ttk.Label(
-        ramp_row,
-        text="Ratio 1 = 100% 'Blend with'; higher Ratio favors the first driver. Lag + ms delays; − leads.",
-        foreground="#6b7280",
-    ).pack(side="left", padx=8)
-    ttk.Button(ramp_row, text="Ratio & Lag guide…", command=app.show_pulse_guide).pack(side="right")
+    ttk.Label(ramp_row, text="Symphony mix:").pack(side="left")
+    symphony_cb = ttk.Combobox(
+        ramp_row, textvariable=app.pulse_symphony_preset,
+        values=tuple(PULSE_SYMPHONY_PRESETS), state="readonly", width=16,
+    )
+    symphony_cb.pack(side="left", padx=(4, 4))
+    symphony_cb.bind("<<ComboboxSelected>>", lambda _e: app.apply_pulse_symphony_preset(), add="+")
+    ttk.Button(ramp_row, text="Apply mix", command=app.apply_pulse_symphony_preset).pack(side="left", padx=(0, 8))
+    ttk.Button(ramp_row, text="Symphony guide…", command=app.show_pulse_guide).pack(side="right")
 
     # 2. Four-Phase Spatial Details & Live Potentials
     spatial_card = _card(body, "Four-Phase Spatial Output", 1, 0)
