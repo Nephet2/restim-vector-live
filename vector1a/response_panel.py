@@ -2,7 +2,7 @@
 import tkinter as tk
 from tkinter import ttk
 from .range_bar import RangeBar
-from .ui_helpers import add_help_badge
+from .ui_helpers import Tooltip, add_help_badge
 
 
 def build_volume_response(app, panel):
@@ -32,10 +32,9 @@ def build_volume_response(app, panel):
 
     ttk.Label(panel, text="Ramp / speed ratio").grid(row=2, column=0, sticky="w")
     spin(app.volume_ratio, 2, 1, 10, 40, 1)
-    rest_lbl = ttk.Frame(panel)
+    rest_lbl = ttk.Label(panel, text="Rest after (s)")
     rest_lbl.grid(row=2, column=2, sticky="e")
-    ttk.Label(rest_lbl, text="Rest after (s)").pack(side="left")
-    add_help_badge(rest_lbl, "Silence duration before volume and pulse axes drop to rest.").pack(side="left")
+    Tooltip(rest_lbl, "Silence duration before volume and pulse axes drop to rest.")
     spin(app.volume_idle_seconds, 2, 3, 0.05, 5, 0.05)
 
     match_row = ttk.Frame(panel)
@@ -51,10 +50,9 @@ def build_volume_response(app, panel):
 
     ttk.Label(panel, text="Fall time (s)").grid(row=3, column=0, sticky="w")
     spin(app.volume_fall_seconds, 3, 1, 0, 5, 0.1)
-    rev_lbl = ttk.Frame(panel)
+    rev_lbl = ttk.Label(panel, text="Reversal window (s)")
     rev_lbl.grid(row=3, column=2, sticky="e")
-    ttk.Label(rev_lbl, text="Reversal window (s)").pack(side="left")
-    add_help_badge(rev_lbl, "Stroke reversal required for input to count as active (0 = off).").pack(side="left")
+    Tooltip(rev_lbl, "Stroke reversal required for input to count as active (0 = off).")
     spin(app.stroke_reversal_window, 3, 3, 0, 10, 0.5)
     ttk.Label(panel, text="0 = off for both", foreground="#6b7280").grid(
         row=3, column=4, columnspan=2, sticky="w", padx=8

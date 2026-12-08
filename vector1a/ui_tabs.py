@@ -37,6 +37,7 @@ def build_tabs(app) -> None:
     notebook = ttk.Notebook(workspace, style="Flat.TNotebook")
     notebook.grid(row=1, column=0, sticky="nsew")
     app.main_notebook = notebook
+    app.content = notebook
     app.tabs = {}
     app.tab_scrolls = {}
     app.area_targets = {}

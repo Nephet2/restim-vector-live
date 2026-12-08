@@ -60,6 +60,8 @@ class DropdownFocusTests(unittest.TestCase):
         app.root.after.assert_called_with(100, app._refresh)
 
     def test_range_bar_still_marks_its_own_keyboard_focus(self):
+        self.app.select_area('Volume response')
+        self.root.update()
         bar = self.app.volume_response_bar
         bar.focus_force()
         self.root.update()
