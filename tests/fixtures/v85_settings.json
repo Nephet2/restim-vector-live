@@ -691,7 +691,8 @@
       "volume_response_min": "initial",
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
-      "prostate_reverse": "initial"
+      "prostate_reverse": "initial",
+      "prostate_harmony_style": "initial"
     }
   },
   "empty": {
@@ -1142,7 +1143,8 @@
       "volume_response_min": "initial",
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
-      "prostate_reverse": "initial"
+      "prostate_reverse": "initial",
+      "prostate_harmony_style": "initial"
     }
   },
   "explicit_over_legacy": {
@@ -1593,7 +1595,8 @@
       "volume_response_min": "initial",
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
-      "prostate_reverse": "initial"
+      "prostate_reverse": "initial",
+      "prostate_harmony_style": "initial"
     }
   },
   "invalid_profiles": {
@@ -2046,7 +2049,8 @@
       "volume_response_min": "initial",
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
-      "prostate_reverse": "initial"
+      "prostate_reverse": "initial",
+      "prostate_harmony_style": "initial"
     }
   },
   "legacy": {
@@ -2581,7 +2585,8 @@
       "volume_response_min": "initial",
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
-      "prostate_reverse": "initial"
+      "prostate_reverse": "initial",
+      "prostate_harmony_style": "initial"
     }
   },
   "unknown_fields": {
@@ -3032,7 +3037,8 @@
       "volume_response_min": "initial",
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
-      "prostate_reverse": "initial"
+      "prostate_reverse": "initial",
+      "prostate_harmony_style": "initial"
     }
   }
 }

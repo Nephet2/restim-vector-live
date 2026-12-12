@@ -12,6 +12,7 @@ from .output_config import OutputConfig
 from .output_ranges import match_volume_response
 from .gwendolyn_band import apply_band
 from .custom_spatial import evaluate_curves
+from .prostate_harmony import apply_harmony, resolve_harmony
 from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED
 from .focus import apply_top_focus, apply_bottom_focus_arc, apply_bottom_focus_window
@@ -76,13 +77,16 @@ class OutputComposer:
         self._prostate_damping_state = None
 
     def _damp_primary_pulse(self, values, due_at, config, howl_pulse, smoothed_axes=(),
-                            state="_pulse_damping_state"):
+                            state="_pulse_damping_state", extra_seconds=0.0):
         seconds = (config.frequency_damping, config.pulse_frequency_damping,
                    config.pulse_rise_damping, config.pulse_width_damping)
         if smoothed_axes:
             seconds = tuple(
                 0.0 if smoothed and not (howl_pulse and axis in (1, 3)) else tau
                 for axis, (smoothed, tau) in enumerate(zip(smoothed_axes, seconds)))
+        if extra_seconds > 0.0:
+            # Prostate Harmony lag: on top of any damping, smoothed axes included.
+            seconds = tuple(tau + extra_seconds for tau in seconds)
         previous = getattr(self, state)
         if previous is not None and any(seconds):
             last_at, last_values = previous
@@ -103,7 +107,8 @@ class OutputComposer:
         return values
 
     def _prostate_pulse(self, sample, config) -> tuple[float, float, float, float]:
-        """Prostate C0, P0, P3, P1 with Primary's smoothing, timing, envelopes and damping.
+        """Prostate C0, P0, P3, P1 with Primary's smoothing, timing, envelopes and damping,
+        then shaped by the Prostate Harmony Style.
 
         Prostate keeps its own baseline (timing variation leaves it on the
         uncut pulse values) and never takes Howl pulse or event overrides; it
@@ -121,9 +126,14 @@ class OutputComposer:
             for axis, (shifted, raw, (low, high)) in enumerate(
                     zip(sample.shifted_primary_pulse, sample.primary_pulse, bounds)):
                 values[axis] = max(low, min(high, values[axis] + shifted - raw))
+        # Prostate Harmony Style (Unison = unchanged): reshape before damping so a
+        # style change glides with the same damping instead of jumping.
+        harmony = resolve_harmony(getattr(config, "prostate_harmony_style", None))
+        values = apply_harmony(values, harmony, self.engine.pulse_command_ranges())
         return self._damp_primary_pulse(tuple(values), sample.due_at, config, False,
                                         sample.primary_pulse_smoothed,
-                                        state="_prostate_damping_state")
+                                        state="_prostate_damping_state",
+                                        extra_seconds=harmony.lag_seconds)
 
     @property
     def effective_group_delay(self) -> float:

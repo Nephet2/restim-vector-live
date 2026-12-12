@@ -38,6 +38,7 @@ from .connection_actions import ConnectionActions
 from .endpoints import validate_output_endpoints
 from dataclasses import fields as dataclass_fields
 from .output_config import OutputConfig, freeze_curves
+from .prostate_harmony import DEFAULT_HARMONY_LABEL, HARMONY_LABELS, resolve_harmony
 from .input_pipeline import InputPipeline, TempoController
 from .output_composer import OutputComposer
 from .gwendolyn_band import BandRefused, GwendolynBand
@@ -317,6 +318,7 @@ class VectorApp:
         "send_frequency", "send_pulse_frequency", "send_pulse_rise", "send_pulse_width",
         "howl_width", "howl_pan", "howl_boost", "howl_sigma", "howl_pulse", "howl_thump", "howl_freq_min", "howl_freq_max", "howl_balance_a", "howl_balance_b", "howl_scaling", "howl_position_strength", "match_spatial_intensity",
         "mfp_host", "mfp_port", "restim_host", "restim_port", "prostate_host", "prostate_port",
+        "prostate_harmony_style",
         "timeline_media_host", "timeline_vlc_port", "timeline_vlc_password", "timeline_mpc_port",
         "direct_mpc_host", "direct_mpc_port", "direct_here_host", "direct_here_port",
         "direct_deovr_host", "direct_deovr_port",
@@ -504,6 +506,7 @@ class VectorApp:
         self.prostate_mode = tk.StringVar(value=PROSTATE_CLASSIC)
         self.prostate_mode_status = tk.StringVar(value="")
         self.prostate_reverse = tk.BooleanVar(value=False)
+        self.prostate_harmony_style = tk.StringVar(value=DEFAULT_HARMONY_LABEL)
         self.four_phase_return_depth = tk.DoubleVar(value=0.30)
         self.four_phase_invert = tk.BooleanVar(value=False)
         self.four_phase_volume_ceiling = tk.DoubleVar(value=0.85)
@@ -2130,6 +2133,13 @@ class VectorApp:
                                       if name in self._director_symphony_mix_profiles],
                         "endpoint": "/v1/semantic/symphony-mix",
                     },
+                    "prostate_harmony": {
+                        "all_labels": list(HARMONY_LABELS),
+                        "available": list(HARMONY_LABELS),
+                        "endpoint": "/v1/semantic/prostate-harmony",
+                        "implementation": "Prostate C0/P0/P3/P1 follow Primary's in a set relationship; "
+                                          "Unison = same as Primary",
+                    },
                 },
             },
             "timeline": {
@@ -2293,6 +2303,7 @@ class VectorApp:
                 "top_focus": self.director_top_focus.get(),
                 "bottom_focus": self.director_bottom_focus.get(),
                 "symphony_mix": self._active_director_profile("symphony_mix"),
+                "prostate_harmony": resolve_harmony(self.prostate_harmony_style.get()).label,
                 "anatomy_map": {
                     "top": {"E1": "glans", "E2": "shaft", "E3": "lower shaft", "E4": "root"},
                     "bottom": {"A": "prostate", "B": "anus", "C": "testicles/perineum"},
@@ -2550,6 +2561,19 @@ class VectorApp:
                         request.status = 200
                         request.response = {"ok": True, "bottom_focus": label,
                                             "alpha_window": list(bottom_focus_window(label))}
+                elif request.method == "POST" and request.path == "/v1/semantic/prostate-harmony":
+                    raw = str(request.body.get("prostate_harmony", "")).strip()
+                    style = resolve_harmony(raw)
+                    if raw.lower() not in (style.key, style.label.lower(), "unison"):
+                        request.status = 400
+                        request.response = {"ok": False, "error": "unknown prostate harmony label",
+                                            "labels": list(HARMONY_LABELS)}
+                    else:
+                        self.prostate_harmony_style.set(style.label)
+                        self._save_settings()
+                        self.director_semantic_status.set(f"Prostate harmony set to {style.label}")
+                        request.status = 200
+                        request.response = {"ok": True, "prostate_harmony": style.label}
                 elif request.method == "POST" and request.path == "/v1/semantic/symphony-mix":
                     label = str(request.body.get("symphony_mix", "")).strip()
                     if label not in self.SYMPHONY_MIX_PROFILE_NAMES:

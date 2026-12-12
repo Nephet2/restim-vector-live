@@ -18,6 +18,7 @@ from .motion import numbered_mode_box, prostate_mode_box
 from .motorbunny_panel import show_motorbunny_panel
 from .output_panel import show_outputs
 from .passage_ui import show_passages
+from .prostate_harmony import DEFAULT_HARMONY_LABEL, HARMONY_LABELS, guide_text as harmony_guide_text, resolve_harmony
 from .range_bar import RangeBar
 from .response_panel import build_volume_response
 from .sequence_ui import show_sequences
@@ -638,6 +639,27 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         sp.grid(row=r, column=c + 1, sticky="w")
         app.applier.bind_spinbox(sp)
 
+    # Prostate Harmony Style: Prostate's pulse follows Primary's in a relationship.
+    # Published live through OutputConfig (no Apply needed); Unison = unchanged.
+    if app.prostate_harmony_style.get() not in HARMONY_LABELS:
+        app.prostate_harmony_style.set(DEFAULT_HARMONY_LABEL)
+    h_row = ttk.Frame(prostate)
+    h_row.grid(row=5, column=0, columnspan=7, sticky="w", pady=(8, 0))
+    ttk.Label(h_row, text="Prostate harmony style").pack(side="left")
+    h_box = ttk.Combobox(h_row, textvariable=app.prostate_harmony_style,
+                         values=HARMONY_LABELS, state="readonly", width=28)
+    h_box.pack(side="left", padx=6)
+    add_help_badge(h_row, harmony_guide_text()).pack(side="left")
+    h_desc = tk.StringVar()
+
+    def _show_harmony(*_args):
+        h_desc.set(resolve_harmony(app.prostate_harmony_style.get()).description)
+
+    app.prostate_harmony_style.trace_add("write", _show_harmony)
+    _show_harmony()
+    ttk.Label(prostate, textvariable=h_desc, foreground="#4b5563", wraplength=620,
+              justify="left").grid(row=6, column=0, columnspan=7, sticky="w", pady=(2, 0))
+
     # 4. Advanced Tuning Section (toggled by top-bar "Advanced tuning" checkbox!)
     adv_notice = ttk.Label(
         body,
@@ -1140,12 +1162,24 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
         add="+",
     )
 
+    # Prostate Harmony (same setting as the Prostate Controls dropdown; live, saved).
+    ttk.Label(spatial_sub, text="Prostate Harmony:", width=14).grid(row=3, column=0, sticky="w", pady=3)
+    harm_cb = ttk.Combobox(spatial_sub, textvariable=app.prostate_harmony_style, values=HARMONY_LABELS,
+                           state="readonly", width=22)
+    harm_cb.grid(row=3, column=1, sticky="ew", padx=(4, 4), pady=3)
+    harm_cb.bind(
+        "<<ComboboxSelected>>",
+        lambda _e: (app._save_settings(),
+                    app.director_semantic_status.set(f"Prostate harmony set to {app.prostate_harmony_style.get()}")),
+        add="+",
+    )
+
     ttk.Label(
         spatial_sub,
-        text="Secondary spatial: Bottom Focus (secondary/prostate path)",
+        text="Secondary spatial: Bottom Focus and Prostate Harmony (secondary/prostate path)",
         foreground="#4b5563",
         font=("TkDefaultFont", 8),
-    ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
     gain_frame = ttk.LabelFrame(sem_card, text="Spatial Gain Overlay", padding=8)
     gain_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))

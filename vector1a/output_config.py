@@ -78,6 +78,7 @@ class OutputConfig:
     pulse_frequency_damping: float = 0.0
     pulse_rise_damping: float = 0.0
     pulse_width_damping: float = 0.0
+    prostate_harmony_style: str = "Unison (same as Primary)"
 
 
 def freeze_curves(curves):

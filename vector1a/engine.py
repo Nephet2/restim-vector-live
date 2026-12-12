@@ -66,6 +66,21 @@ PULSE_SYMPHONY_PRESETS = {
         "pulse_rise": ("Ramp level", True, "Speed", True, 15.0, 0.0),
         "pulse_width": ("Speed", False, "L0 position", True, 15.0, 0.0),
     },
+    # From Signal Lab (2026-12-12). Signal Lab's Cadence -> Speed; its Attack channel
+    # maps to P3 with Inv flipped (low rise = crisp); its smoothing Lag becomes Vector's
+    # time-shift Lag, and its range caps / damping are not part of a Vector mix.
+    "Velvet Drift": {
+        "frequency": ("Ramp level", False, "L0 position", False, 35.0, 120.0),
+        "pulse_frequency": ("Ramp level", False, "Speed", False, 25.0, 150.0),
+        "pulse_rise": ("Ramp level", True, "Speed", True, 30.0, 100.0),
+        "pulse_width": ("Ramp level", False, "L0 position", False, 20.0, 180.0),
+    },
+    "Kinetic Pulse": {
+        "frequency": ("L0 position", False, "Speed", False, 20.0, 0.0),
+        "pulse_frequency": ("Speed", False, "Ramp level", False, 20.0, 0.0),
+        "pulse_rise": ("Speed", True, "Ramp level", True, 35.0, 0.0),
+        "pulse_width": ("Speed", False, "Pulse freq (P0)", False, 30.0, 40.0),
+    },
 }
 # Legacy combined list preserved for compatibility with older saved settings / callers.
 PULSE_BLEND_SOURCES = (
