@@ -1163,7 +1163,7 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
     )
 
     # Prostate Harmony (same setting as the Prostate Controls dropdown; live, saved).
-    ttk.Label(spatial_sub, text="Prostate Harmony:", width=14).grid(row=3, column=0, sticky="w", pady=3)
+    ttk.Label(spatial_sub, text="Prostate Harmony:", width=17).grid(row=3, column=0, sticky="w", pady=3)
     harm_cb = ttk.Combobox(spatial_sub, textvariable=app.prostate_harmony_style, values=HARMONY_LABELS,
                            state="readonly", width=22)
     harm_cb.grid(row=3, column=1, sticky="ew", padx=(4, 4), pady=3)
