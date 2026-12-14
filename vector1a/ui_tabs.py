@@ -441,7 +441,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         ("Primary", "Foundation driver for this channel. Tick Inv to invert (1 − x) for contrary motion."),
         ("Secondary", "Accent/variety driver. Upstream channels only (no self-feedback or cycles). Tick Inv to invert."),
         ("Mix %", "Secondary Mix %: 0% = 100% Primary; 20% = 80% Primary / 20% Secondary; 100% = 100% Secondary."),
-        ("Lag ms", "Time shift (−500 to +500 ms). + delays channel entry; − anticipates ahead."),
+        ("Lag", "Lag in milliseconds: time shift (−500 to +500 ms). + delays channel entry; − anticipates ahead."),
         ("Live", None),
     )
     for col, (title, tip) in enumerate(header_specs):
@@ -461,7 +461,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     def _add_driver_cell(col: int, row: int, src_var, inv_var, allowed_sources: tuple[str, ...]) -> None:
         cell = ttk.Frame(pulse_card)
         cell.grid(row=row, column=col, sticky="w", padx=(0, 3), pady=2)
-        cb = ttk.Combobox(cell, textvariable=src_var, values=allowed_sources, state="readonly", width=15)
+        cb = ttk.Combobox(cell, textvariable=src_var, values=allowed_sources, state="readonly", width=13)
         cb.pack(anchor="w")
         app.applier.bind_combobox(cb)
         inv_chk = ttk.Checkbutton(cell, text="Invert", variable=inv_var, command=lambda: app.applier.commit())
@@ -477,7 +477,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         lag_var = getattr(app, f"{axis}_offset_ms")
         allowed_sources = PULSE_CHANNEL_SOURCES[axis]
 
-        name_box = ttk.Frame(pulse_card, width=148, height=58)
+        name_box = ttk.Frame(pulse_card, width=136, height=58)
         name_box.pack_propagate(False)
         name_box.grid(row=row_idx, column=0, sticky="w", padx=(0, 4), pady=4)
         ttk.Label(name_box, text=label).pack(anchor="w")
@@ -487,7 +487,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
             textvariable=blend_text,
             foreground="#4b5563",
             font=("TkDefaultFont", 8),
-            wraplength=142,
+            wraplength=132,
             justify="left",
         ).pack(anchor="w")
         app._pulse_blend_labels.append(blend_text)
@@ -529,22 +529,22 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         bar.grid(row=row_idx, column=2, sticky="ew", padx=(0, 4), pady=4)
         setattr(app, bar_attr, bar)
 
-        min_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=min_var, width=7)
+        min_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=min_var, width=5)
         min_sp.grid(row=row_idx, column=3, padx=(0, 2))
         app.applier.bind_spinbox(min_sp)
 
-        max_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=max_var, width=7)
+        max_sp = ttk.Spinbox(pulse_card, from_=0, to=1, increment=0.01, textvariable=max_var, width=5)
         max_sp.grid(row=row_idx, column=4, padx=(0, 3))
         app.applier.bind_spinbox(max_sp)
 
         _add_driver_cell(5, row_idx, p_src_var, p_inv_var, allowed_sources)
         _add_driver_cell(6, row_idx, s_src_var, s_inv_var, allowed_sources)
 
-        mix_sp = ttk.Spinbox(pulse_card, from_=0, to=100, increment=5, textvariable=mix_var, width=6)
+        mix_sp = ttk.Spinbox(pulse_card, from_=0, to=100, increment=5, textvariable=mix_var, width=4)
         mix_sp.grid(row=row_idx, column=7, padx=(0, 3))
         app.applier.bind_spinbox(mix_sp)
 
-        lag_sp = ttk.Spinbox(pulse_card, from_=-500, to=500, increment=10, textvariable=lag_var, width=7)
+        lag_sp = ttk.Spinbox(pulse_card, from_=-500, to=500, increment=10, textvariable=lag_var, width=5)
         lag_sp.grid(row=row_idx, column=8, padx=(0, 3))
         app.applier.bind_spinbox(lag_sp)
 
