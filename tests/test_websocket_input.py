@@ -58,11 +58,13 @@ class WebSocketInputTests(unittest.TestCase):
             client.close()
         self.listener.stop()
 
-    def wait_for(self, predicate):
+    def wait_for(self, predicate, what=""):
         deadline = time.monotonic() + 2
         while not predicate() and time.monotonic() < deadline:
             time.sleep(.005)
-        self.assertTrue(predicate())
+        self.assertTrue(predicate(), f"timed out waiting for {what or 'condition'}; "
+                        f"values={self.values} health={self.listener.health()} "
+                        f"statuses={self.statuses[-5:]}")
 
     def connect(self):
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=2)
@@ -154,13 +156,14 @@ class WebSocketInputTests(unittest.TestCase):
         sock.sendall(frame("L05000")[:3])
         workers = list(self.listener._threads)
         self.listener.stop()
-        self.assertFalse(any(t.is_alive() for t in workers))
+        self.assertFalse(any(t.is_alive() for t in workers),
+                         f"listener threads still alive after stop: {[t.name for t in workers if t.is_alive()]}")
         self.listener.start("127.0.0.1", self.port)
-        self.wait_for(lambda: self.listener.health()["tcp"])
+        self.wait_for(lambda: self.listener.health()["tcp"], "TCP listener back after restart")
         with self.websocket(first_frame=frame("L07500")):
-            self.wait_for(lambda: len(self.values) == 1)
+            self.wait_for(lambda: len(self.values) == 1, "first value after restart")
         with self.websocket(first_frame=frame("L02500")):
-            self.wait_for(lambda: len(self.values) == 2)
+            self.wait_for(lambda: len(self.values) == 2, "second value after restart")
         self.assertEqual([v[0] for v in self.values], [.75, .25])
 
     def test_invalid_frames_are_closed_without_reaching_engine(self):

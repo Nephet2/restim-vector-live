@@ -803,6 +803,7 @@ class EventEngine:
         self.definitions_path = Path(definitions_path) if definitions_path else _BUNDLED_DEFINITIONS
         self.definitions: dict[str, Any] = {}
         self.normalization: dict[str, dict[str, float]] = dict(DEFAULT_NORMALIZATION)
+        self.pulse_frequency_max_hz: float | None = None
         self.loaded = LoadedEvents()
         self._load_error = ""
         self._trigger_lock = threading.Lock()
@@ -817,7 +818,33 @@ class EventEngine:
         if path is not None:
             self.definitions_path = Path(path)
         self.definitions, self.normalization = load_definitions(self.definitions_path)
+        self._apply_pulse_frequency_max()
         self._load_error = ""
+
+    def set_pulse_frequency_max(self, hz: float | None) -> None:
+        """Read event pulse rates (Hz) against ReStim's P0 limit max instead of the
+        definition file's normalization max, so 55 Hz in an event reaches ReStim as 55 Hz.
+        None restores the file's value."""
+        hz = None if hz is None else float(hz)
+        if hz is not None and not hz > 1.0:
+            hz = None
+        if hz == self.pulse_frequency_max_hz:
+            return
+        self.pulse_frequency_max_hz = hz
+        self._apply_pulse_frequency_max()
+
+    def _apply_pulse_frequency_max(self) -> None:
+        if not hasattr(self, "_file_pulse_frequency_norm"):
+            self._file_pulse_frequency_norm = None
+        current = dict(self.normalization)
+        if self._file_pulse_frequency_norm is None or "pulse_frequency" not in current:
+            self._file_pulse_frequency_norm = dict(current.get("pulse_frequency") or {"max": 200.0})
+        if self.pulse_frequency_max_hz is None:
+            current["pulse_frequency"] = dict(self._file_pulse_frequency_norm)
+        else:
+            current["pulse_frequency"] = {**self._file_pulse_frequency_norm, "max": self.pulse_frequency_max_hz}
+        # Keep pulse_frequency first so "frequency" never matches it by substring.
+        self.normalization = {"pulse_frequency": current.pop("pulse_frequency"), **current}
 
     def load_events_file(self, path: Path | str) -> LoadedEvents:
         events_path = Path(path)

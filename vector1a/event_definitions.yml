@@ -2412,6 +2412,492 @@ definitions:
           ramp_out_ms: $ramp_ms
           mode: additive
 
+  # === SHIVER EFFECT ===
+  # Beat-frequency "phaser" flutter: three 2 s bursts of a quick swing between electrode
+  # pairs with a matching loudness flutter (the beat of two close carriers), each followed
+  # by 2 s of stillness (idea from smokethis's ReStim fork).
+  # Keep shiver_freq at 10 Hz or below: Vector sends about 50 updates a second.
+
+  shiver:
+    default_params:
+      duration_ms: 10000
+      shiver_freq: 6           # Flutter rate in Hz
+      shiver_amplitude: 0.35   # Swing size (position / electrode units)
+      flutter_volume: 0.08     # Loudness flutter (volume units, added and taken away)
+      burst_ms: 2000
+      blend_ms: 100
+
+    steps:
+      - operation: apply_modulation
+        axis: alpha
+        start_offset: 0
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e1
+        start_offset: 0
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e2
+        start_offset: 0
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e3
+        start_offset: 0
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 180
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e4
+        start_offset: 0
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 180
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: volume
+        start_offset: 0
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $flutter_volume
+          max_level_offset: 0
+          phase: 90
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: alpha
+        start_offset: 4000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e1
+        start_offset: 4000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e2
+        start_offset: 4000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e3
+        start_offset: 4000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 180
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e4
+        start_offset: 4000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 180
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: volume
+        start_offset: 4000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $flutter_volume
+          max_level_offset: 0
+          phase: 90
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: alpha
+        start_offset: 8000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e1
+        start_offset: 8000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e2
+        start_offset: 8000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e3
+        start_offset: 8000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 180
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e4
+        start_offset: 8000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $shiver_amplitude
+          max_level_offset: 0
+          phase: 180
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: volume
+        start_offset: 8000
+        params:
+          waveform: sin
+          frequency: $shiver_freq
+          amplitude: $flutter_volume
+          max_level_offset: 0
+          phase: 90
+          duration_ms: $burst_ms
+          ramp_in_ms: $blend_ms
+          ramp_out_ms: $blend_ms
+          mode: additive
+
+  # === HEARTBEAT ===
+  # "Lub-dub": a firm beat and a softer echo about 0.3 s later, on both outputs.
+  # beat_hz = beats per second (0.92 = 55 bpm); Gwendolyn may match it to his heart rate.
+  # Each bump only adds (offset = half the bump height), so the level never dips.
+
+  heartbeat:
+    default_params:
+      duration_ms: 40000
+      beat_hz: 0.92
+      lub: 0.06               # half the main beat's height (beat adds up to 0.12)
+      dub: 0.04               # half the echo's height (echo adds up to 0.08)
+      ramp_ms: 3000
+
+    steps:
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        params:
+          waveform: square
+          frequency: $beat_hz
+          amplitude: $lub
+          max_level_offset: $lub
+          phase: 0
+          duty_cycle: 0.14
+          duration_ms: $duration_ms
+          ramp_in_ms: $ramp_ms
+          ramp_out_ms: $ramp_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        params:
+          waveform: square
+          frequency: $beat_hz
+          amplitude: $dub
+          max_level_offset: $dub
+          phase: 260
+          duty_cycle: 0.12
+          duration_ms: $duration_ms
+          ramp_in_ms: $ramp_ms
+          ramp_out_ms: $ramp_ms
+          mode: additive
+
+  # === BREATH ===
+  # A slow swell and fade on both outputs, like breathing in and out: for calm, aftercare
+  # and paced breathing ("breathe with me").  breath_hz 0.1 = one breath every 10 s.
+
+  breath:
+    default_params:
+      duration_ms: 60000
+      breath_hz: 0.1
+      depth: 0.10             # swell above and fade below the current level
+      ramp_ms: 5000
+
+    steps:
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        params:
+          waveform: sin
+          frequency: $breath_hz
+          amplitude: $depth
+          max_level_offset: 0
+          phase: 270
+          duration_ms: $duration_ms
+          ramp_in_ms: $ramp_ms
+          ramp_out_ms: $ramp_ms
+          mode: additive
+
+  # === CARESS ===
+  # The sensation travels slowly across the electrodes (E1 -> E2 -> E3 -> E4) and sweeps
+  # alpha on 3-phase, like a finger tracing over the skin.  caress_hz 0.2 = one pass in 5 s.
+
+  caress:
+    default_params:
+      duration_ms: 40000
+      caress_hz: 0.2
+      reach: 0.3              # how far the touch moves (position / electrode units)
+      ramp_ms: 3000
+
+    steps:
+      - operation: apply_modulation
+        axis: alpha
+        params:
+          waveform: sin
+          frequency: $caress_hz
+          amplitude: $reach
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $duration_ms
+          ramp_in_ms: $ramp_ms
+          ramp_out_ms: $ramp_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e1
+        params:
+          waveform: sin
+          frequency: $caress_hz
+          amplitude: $reach
+          max_level_offset: 0
+          phase: 0
+          duration_ms: $duration_ms
+          ramp_in_ms: $ramp_ms
+          ramp_out_ms: $ramp_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e2
+        params:
+          waveform: sin
+          frequency: $caress_hz
+          amplitude: $reach
+          max_level_offset: 0
+          phase: 270
+          duration_ms: $duration_ms
+          ramp_in_ms: $ramp_ms
+          ramp_out_ms: $ramp_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e3
+        params:
+          waveform: sin
+          frequency: $caress_hz
+          amplitude: $reach
+          max_level_offset: 0
+          phase: 180
+          duration_ms: $duration_ms
+          ramp_in_ms: $ramp_ms
+          ramp_out_ms: $ramp_ms
+          mode: additive
+      - operation: apply_modulation
+        axis: e4
+        params:
+          waveform: sin
+          frequency: $caress_hz
+          amplitude: $reach
+          max_level_offset: 0
+          phase: 90
+          duration_ms: $duration_ms
+          ramp_in_ms: $ramp_ms
+          ramp_out_ms: $ramp_ms
+          mode: additive
+
+  # === TAP-TAP ===
+  # Two crisp taps every 2 s, six times (about 12 s): to get attention or mark a point.
+
+  tap_tap:
+    default_params:
+      duration_ms: 12000
+      tap_hz: 4               # two taps 0.25 s apart
+      tap: 0.075              # half the tap height (each tap adds up to 0.15)
+      pair_ms: 500
+
+    steps:
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        start_offset: 0
+        params:
+          waveform: square
+          frequency: $tap_hz
+          amplitude: $tap
+          max_level_offset: $tap
+          phase: 0
+          duty_cycle: 0.3
+          duration_ms: $pair_ms
+          ramp_in_ms: 0
+          ramp_out_ms: 0
+          mode: additive
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        start_offset: 2000
+        params:
+          waveform: square
+          frequency: $tap_hz
+          amplitude: $tap
+          max_level_offset: $tap
+          phase: 0
+          duty_cycle: 0.3
+          duration_ms: $pair_ms
+          ramp_in_ms: 0
+          ramp_out_ms: 0
+          mode: additive
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        start_offset: 4000
+        params:
+          waveform: square
+          frequency: $tap_hz
+          amplitude: $tap
+          max_level_offset: $tap
+          phase: 0
+          duty_cycle: 0.3
+          duration_ms: $pair_ms
+          ramp_in_ms: 0
+          ramp_out_ms: 0
+          mode: additive
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        start_offset: 6000
+        params:
+          waveform: square
+          frequency: $tap_hz
+          amplitude: $tap
+          max_level_offset: $tap
+          phase: 0
+          duty_cycle: 0.3
+          duration_ms: $pair_ms
+          ramp_in_ms: 0
+          ramp_out_ms: 0
+          mode: additive
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        start_offset: 8000
+        params:
+          waveform: square
+          frequency: $tap_hz
+          amplitude: $tap
+          max_level_offset: $tap
+          phase: 0
+          duty_cycle: 0.3
+          duration_ms: $pair_ms
+          ramp_in_ms: 0
+          ramp_out_ms: 0
+          mode: additive
+      - operation: apply_modulation
+        axis: volume,volume-prostate
+        start_offset: 10000
+        params:
+          waveform: square
+          frequency: $tap_hz
+          amplitude: $tap
+          max_level_offset: $tap
+          phase: 0
+          duty_cycle: 0.3
+          duration_ms: $pair_ms
+          ramp_in_ms: 0
+          ramp_out_ms: 0
+          mode: additive
+
   # === CALM EFFECT ===
   # Soothing, gentle stimulation
 

@@ -11,7 +11,9 @@ from .motion import MotionMode, mirrored, reverse_fade_weight
 from .output_config import OutputConfig
 from .output_ranges import match_volume_response
 from .gwendolyn_band import apply_band
-from .pulse_speed import hz_to_p0, speed_to_p0
+from .pulse_speed import clamp_p0_max, duty_to_p1, hz_to_p0, rate_to_burst_gap, restless_p2, restless_wobble, speed_to_p0
+
+RESTLESS_P2_TAIL_S = 3.0   # keep sending P2 = 0 this long after Restless is turned off
 from .custom_spatial import evaluate_curves
 from .prostate_harmony import apply_harmony, resolve_harmony
 from .howl_conversion import LiveConversion, positional as howl_positional
@@ -111,6 +113,24 @@ class OutputComposer:
                 values = tuple(damped)
         setattr(self, state, (due_at, values))
         return values
+
+    @staticmethod
+    def _duty_ranges(config) -> dict:
+        return {"c0_range": (config.restim_c0_min_hz, config.restim_c0_max_hz),
+                "p1_range": (config.restim_p1_min_cycles, config.restim_p1_max_cycles),
+                "p0_max_hz": config.restim_p0_max_hz, "burst_gap": bool(config.restim_burst_gap)}
+
+    def _restless_p2(self, restless: float, due_at: float, key: str = "primary") -> float | None:
+        """P2 to send, or None to leave P2 alone (never touched unless Restless was used)."""
+        if not hasattr(self, "_restless_last_on"):
+            self._restless_last_on = {}
+        if restless > 0.0:
+            self._restless_last_on[key] = due_at
+            return restless_p2(restless)
+        last_on = self._restless_last_on.get(key)
+        if last_on is not None and due_at - last_on <= RESTLESS_P2_TAIL_S:
+            return 0.0   # put ReStim's randomness back to none
+        return None
 
     def _prostate_pulse(self, sample, config) -> tuple[float, float, float, float]:
         """Prostate C0, P0, P3, P1 with Primary's smoothing, timing, envelopes and damping,
@@ -466,7 +486,16 @@ class OutputComposer:
             self._damp_primary_pulse(
                 (primary_frequency, primary_pulse_frequency, primary_pulse_rise, primary_pulse_width),
                 sample.due_at, config, howl_pulse, sample.primary_pulse_smoothed))
+        if config.pulse_speed_curve:
+            # Read P0 as a 0-1 speed (even spread of burst gaps); Howl pulse already sends Hz.
+            # Applied before events, so an event's pulse rate keeps its meaning in Hz.  A
+            # funscript's own P0 (authored) is sent as written.
+            if not howl_pulse:
+                primary_pulse_frequency = speed_to_p0(primary_pulse_frequency, config.restim_p0_max_hz)
+        event_set_pulse_rate = False
         if config.director_events_enabled:
+            # Event pulse rates are in Hz: read them against ReStim's P0 limit max.
+            self.event_engine.set_pulse_frequency_max(clamp_p0_max(config.restim_p0_max_hz))
             if config.event_volume_headroom_auto:
                 headroom, _winner = self.event_engine.event_volume_headroom()
                 if headroom > 0.0:
@@ -488,6 +517,8 @@ class OutputComposer:
                 "e4": event_base.get("E4", electrodes[3]),
                 "sensor_suppression": event_base.get("S1", 0.0),
             })
+            event_set_pulse_rate = abs(event_values["pulse_frequency"]
+                                       - event_base.get("P0", primary_pulse_frequency)) > 1e-9
             primary_volume = event_values["volume"]
             bottom_volume = event_values["volume-prostate"]
             primary_frequency = event_values["frequency"]
@@ -501,6 +532,25 @@ class OutputComposer:
                 for event_axis, authored_axis in AXIS_AUTHORED.items():
                     if authored_axis in authored_overrides:
                         authored_overrides[authored_axis] = event_values[event_axis]
+        if event_set_pulse_rate and config.restim_burst_gap:
+            # An event's pulse rate means pulses per second; in ReStim's burst-gap mode P0 is
+            # 1 / pause, so send the pause that repeats pulses at that rate (edger477's remixes).
+            sent = authored_overrides or {}
+            p0, p1 = rate_to_burst_gap(sent.get("P0", primary_pulse_frequency),
+                                       sent.get("C0", primary_frequency),
+                                       sent.get("P1", primary_pulse_width),
+                                       c0_range=(config.restim_c0_min_hz, config.restim_c0_max_hz),
+                                       p1_range=(config.restim_p1_min_cycles, config.restim_p1_max_cycles),
+                                       p0_max_hz=config.restim_p0_max_hz)
+            if authored_overrides and ("P0" in authored_overrides or "P1" in authored_overrides):
+                authored_overrides = dict(authored_overrides)
+            for axis, value in (("P0", p0), ("P1", p1)):
+                if authored_overrides and axis in authored_overrides:
+                    authored_overrides[axis] = value
+                elif axis == "P0":
+                    primary_pulse_frequency = value
+                else:
+                    primary_pulse_width = value
         if self.passage is not None:
             primary_factor, secondary_factor = self.passage.factors_now()
             primary_volume = min(1.0, primary_volume * primary_factor)
@@ -527,13 +577,26 @@ class OutputComposer:
         outgoing_volumes = (
             authored_overrides.get("V0", primary_volume) if authored_overrides else primary_volume,
             bottom_volume)
-        if config.pulse_speed_curve:
-            # Read P0 as a 0-1 speed (even spread of burst gaps); Howl pulse already sends Hz.
-            if not howl_pulse:
-                primary_pulse_frequency = speed_to_p0(primary_pulse_frequency, config.restim_p0_max_hz)
-            if authored_overrides and "P0" in authored_overrides:
-                authored_overrides = dict(authored_overrides)
-                authored_overrides["P0"] = speed_to_p0(authored_overrides["P0"], config.restim_p0_max_hz)
+        restless = min(1.0, max(0.0, float(config.pulse_restless) / 100.0))
+        authored = authored_overrides or {}
+        # A funscript's own pulse track (authored P0) plays as written: no wobble, no P2.
+        primary_restless = 0.0 if "P0" in authored else restless
+        if primary_restless > 0.0:
+            # Restless texture: slow zero-mean pulse-rate wobble (after voltmouse69's ReStim fork).
+            wobble = restless_wobble(sample.due_at, primary_restless)
+            primary_pulse_frequency = min(1.0, max(0.0, primary_pulse_frequency + wobble))
+        if (config.pulse_duty_cycle and not howl_pulse and "P1" not in authored
+                and not (event_set_pulse_rate and config.restim_burst_gap)):
+            # Pulse width as duty cycle (after edger477's ReStim fork v1.65): P1 is the wanted
+            # on-fraction; send the width in cycles that gives it at the C0 and P0 being sent.
+            # Skipped for a funscript's own P1 and while an event sets the pulse rate.
+            primary_pulse_width = duty_to_p1(primary_pulse_width, authored.get("C0", primary_frequency),
+                                             authored.get("P0", primary_pulse_frequency),
+                                             **self._duty_ranges(config))
+        p2 = self._restless_p2(primary_restless, sample.due_at)
+        if p2 is not None:
+            authored_overrides = dict(authored_overrides or {})
+            authored_overrides["P2"] = p2
         primary_args = (
             primary_alpha, primary_beta, tuple(electrodes), primary_volume, primary_frequency,
             primary_pulse_frequency, primary_pulse_rise, primary_pulse_width)
@@ -542,10 +605,19 @@ class OutputComposer:
             self._prostate_pulse(sample, config))
         if config.pulse_speed_curve:
             prostate_pulse_frequency = speed_to_p0(prostate_pulse_frequency, config.restim_p0_max_hz)
+        if restless > 0.0:
+            prostate_pulse_frequency = min(1.0, max(0.0, prostate_pulse_frequency
+                                                    + restless_wobble(sample.due_at, restless, phase=7.3)))
+        if config.pulse_duty_cycle:
+            prostate_pulse_width = duty_to_p1(prostate_pulse_width, prostate_frequency,
+                                              prostate_pulse_frequency, **self._duty_ranges(config))
         prostate_args = (
             focused_alpha_prostate, focused_beta_prostate, bottom_volume,
             prostate_frequency, prostate_pulse_frequency, prostate_pulse_width,
             prostate_pulse_rise)
+        prostate_p2 = self._restless_p2(restless, sample.due_at, key="prostate")
+        if prostate_p2 is not None:
+            prostate_args = prostate_args + (prostate_p2,)
         return CompositionResult(
             primary_args, MappingProxyType(primary_overrides) if primary_overrides else None,
             prostate_args, outgoing_volumes, spatial_output, gain_displays)

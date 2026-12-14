@@ -16,6 +16,11 @@ include:
   - pulse_freq_shift
   - pulse_width_shift
   - volume_shift
+  - shiver
+  - heartbeat
+  - breath
+  - caress
+  - tap_tap
 
 exclude:
   - tranquil
@@ -89,3 +94,23 @@ events:
     label: Volume shift
     description: Small temporary volume offset
     default_duration_seconds: 5.0
+  shiver:
+    label: Shiver
+    description: Three short flutters of quick side-to-side movement with a loudness flutter, each followed by stillness
+    default_duration_seconds: 10.0
+  heartbeat:
+    label: Heartbeat
+    description: A lub-dub beat on both outputs, by default 55 beats a minute; can follow his heart rate
+    default_duration_seconds: 40.0
+  breath:
+    label: Breath
+    description: A slow swell and fade like breathing, one breath every 10 seconds; for calm and aftercare
+    default_duration_seconds: 60.0
+  caress:
+    label: Caress
+    description: The sensation travels slowly across the electrodes like a finger tracing over the skin
+    default_duration_seconds: 40.0
+  tap_tap:
+    label: Tap-tap
+    description: Two crisp taps every 2 seconds, six times; to get attention or mark a point
+    default_duration_seconds: 12.0

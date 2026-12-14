@@ -603,11 +603,13 @@ class ReStimWebSocketClient(_ReconnectClient):
                 return False
 
     def send_prostate(self, alpha, beta, volume, frequency, pulse_frequency,
-                      pulse_width, pulse_rise_time) -> bool:
+                      pulse_width, pulse_rise_time, pulse_interval_random=None) -> bool:
         message = " ".join((format_command("L0", alpha), format_command("L1", beta),
                             format_command("V0", volume), format_command("C0", frequency),
                             format_command("P0", pulse_frequency), format_command("P1", pulse_width),
                             format_command("P3", pulse_rise_time)))
+        if pulse_interval_random is not None:
+            message += " " + format_command("P2", min(1.0, max(0.0, pulse_interval_random)))
         neutral = " ".join((format_command("L0", .5), format_command("L1", .5),
                             format_command("V0", 0.0)))
         return self._send_message(message, neutral)

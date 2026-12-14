@@ -612,6 +612,42 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
         "(Limit min 0). ReStim's default is 100; many setups use 200. Used by the pulse speed "
         "curve and Howl pulse to send the right Hz.")).pack(side="left")
 
+    texture_row = ttk.Frame(pulse_card)
+    texture_row.grid(row=7, column=0, columnspan=10, sticky="ew", pady=(6, 0))
+    ttk.Checkbutton(texture_row, text="Pulse width as duty cycle", variable=app.pulse_duty_cycle,
+                    command=lambda: app.applier.commit()).pack(side="left")
+    add_help_badge(texture_row, (
+        "Reads Vector's pulse width (P1) as the share of time the pulse is on (0.3 = on 30%), and "
+        "sends the width in carrier cycles that gives it at the carrier and pulse rate being sent, "
+        "so the pulse keeps its shape as the pulse rate changes (after edger477's ReStim fork). "
+        "Set the C0 and P1 limits below to match ReStim → Preferences → Funscript / T-Code. "
+        "Applies to Primary and Prostate; Howl pulse keeps its own width.")).pack(side="left", padx=(2, 10))
+    for label, var, low, high, step in (("C0 Hz", app.restim_c0_min_hz, 100, 4000, 50),
+                                        ("–", app.restim_c0_max_hz, 100, 4000, 50),
+                                        ("P1 cycles", app.restim_p1_min_cycles, 1, 100, 1),
+                                        ("–", app.restim_p1_max_cycles, 1, 100, 1)):
+        ttk.Label(texture_row, text=label).pack(side="left", padx=(4, 2))
+        sp = ttk.Spinbox(texture_row, from_=low, to=high, increment=step, textvariable=var, width=5)
+        sp.pack(side="left")
+        app.applier.bind_spinbox(sp)
+    ttk.Checkbutton(texture_row, text="ReStim burst gap", variable=app.restim_burst_gap,
+                    command=lambda: app.applier.commit()).pack(side="left", padx=(8, 0))
+    add_help_badge(texture_row, (
+        "Tick when ReStim's Volume → 'Use burst gap instead of pulse frequency' is ticked "
+        "(ReStim's default). Duty cycle then counts the gap between bursts, not the pulse period, "
+        "and an event's pulse rate is sent as the pause that repeats pulses at that rate "
+        "(after edger477's FOC remixes). A funscript's own pulse tracks are always sent as written.")).pack(
+        side="left", padx=(2, 14))
+    ttk.Label(texture_row, text="Restless %:").pack(side="left")
+    restless_sp = ttk.Spinbox(texture_row, from_=0, to=100, increment=5, textvariable=app.pulse_restless, width=4)
+    restless_sp.pack(side="left", padx=(4, 2))
+    app.applier.bind_spinbox(restless_sp)
+    add_help_badge(texture_row, (
+        "Makes a steady pulse less mechanical: a slow wobble of the pulse rate that averages out "
+        "(it never drifts faster or slower overall), plus ReStim's own per-pulse randomness (P2). "
+        "0 = off; 25 low, 50 medium, 80 high (after voltmouse69's ReStim fork). "
+        "Primary and Prostate.")).pack(side="left")
+
     # 2. Four-Phase Spatial Details & Live Potentials
     spatial_card = _card(body, "Four-Phase Spatial Output", 1, 0)
     app.area_targets["Four-phase primary motion"] = ("signal", spatial_card)

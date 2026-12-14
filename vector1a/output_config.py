@@ -82,6 +82,13 @@ class OutputConfig:
     event_volume_headroom_auto: bool = False
     pulse_speed_curve: bool = False
     restim_p0_max_hz: float = 100.0
+    pulse_duty_cycle: bool = False
+    restim_c0_min_hz: float = 500.0
+    restim_c0_max_hz: float = 1000.0
+    restim_p1_min_cycles: float = 4.0
+    restim_p1_max_cycles: float = 10.0
+    restim_burst_gap: bool = True
+    pulse_restless: float = 0.0
 
 
 def freeze_curves(curves):

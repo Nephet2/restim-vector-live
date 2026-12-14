@@ -58,7 +58,13 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
   #stop { width: 100%; min-height: 92px; font-size: 26px; font-weight: 800; letter-spacing: 1.5px;
     background: linear-gradient(180deg, var(--stop), var(--stop-dark)); border: 0; color: #fff;
     box-shadow: 0 6px 18px #e5484d33; margin-bottom: var(--gap); }
-  .grid { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  /* Cards stack in columns at their own height (no row stretching, no dead space). */
+  .grid { column-width: 300px; column-gap: var(--gap); }
+  .grid > .card { break-inside: avoid; -webkit-column-break-inside: avoid; display: block; width: 100%;
+    margin: 0 0 var(--gap); }
+  /* Status lines keep a steady height so a mode change never shifts cards between columns. */
+  #prostateStatus, #shapingStatus { min-height: 2.7em; }
+  .warnText { color: var(--warn); }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 14px; }
   .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1.1px; color: var(--muted);
     margin: 0 0 10px; font-weight: 600; }
@@ -158,8 +164,21 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="group"><div class="name">Prostate harmony <b data-cur="harmony"></b></div><div class="chips wide" id="harmony"></div></div>
     <div class="group"><div class="name">Motion mode</div><div class="chips wide" id="motion"></div></div>
     <div class="group"><div class="name">L0 direction</div><div class="chips" id="primaryReverseMix"></div></div>
+  </section>
+
+  <section class="card lockable">
+    <h2>Pulse feel</h2>
     <div class="group"><div class="name">Pulse speed curve <b id="speedCurveVal"></b></div><div class="chips" id="speedCurve"></div></div>
     <p class="small" style="margin:6px 0 0">On: pulse frequency is read as a slow&rarr;fast speed (0.5 s to 5 ms between bursts). Best with ReStim &ldquo;Use burst gap&rdquo; ticked.</p>
+    <div class="group" style="margin-top:14px"><div class="name">Duty cycle</div><div class="chips" id="dutyCycle"></div></div>
+    <div class="group"><div class="name">Restless <b id="restlessVal"></b></div><div class="chips wide" id="restless"></div></div>
+    <p class="small" style="margin:6px 0 0">Duty cycle keeps the pulse's shape as its speed changes. Restless makes the pulse less even.</p>
+  </section>
+
+  <section class="card lockable">
+    <h2>Effects</h2>
+    <div class="chips wide" id="effects"></div>
+    <p class="small" id="effectsNote" style="margin:8px 0 0">Heartbeat 40 s &middot; Breath 60 s &middot; Caress 40 s &middot; Tap-tap 12 s &middot; Shiver 10 s. Played as events on top of what is running.</p>
   </section>
 
   <section class="card lockable">
@@ -337,6 +356,36 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     var sc = s.pulse_speed_curve || {};
     chips("speedCurve", [{ value: "off", label: "Off" }, { value: "on", label: "On" }],
           sc.enabled === undefined ? null : (sc.enabled ? "on" : "off"), "/v1/pulse/speed-curve", "enabled");
+    var tx = s.pulse_texture || {};
+    chips("dutyCycle", [{ value: "off", label: "Off" }, { value: "on", label: "On" }],
+          tx.duty_cycle === undefined ? null : (tx.duty_cycle ? "on" : "off"), "/v1/pulse/texture", "duty_cycle");
+    chips("restless", [{ value: "off", label: "Off" }, { value: "low", label: "Low" },
+                       { value: "medium", label: "Medium" }, { value: "high", label: "High" }],
+          tx.restless_label === undefined ? null : tx.restless_label, "/v1/pulse/texture", "restless");
+    $("#restlessVal").textContent = typeof tx.restless === "number" && tx.restless_label === "custom" ? tx.restless + "%" : "";
+    var fx = s.effects || {};
+    var fxBox = $("#effects"), fxSig = JSON.stringify(fx.options || []);
+    if (fxBox.dataset.sig !== fxSig) {
+      fxBox.textContent = "";
+      (fx.options || []).forEach(function (o) {
+        var b = document.createElement("button");
+        b.type = "button"; b.textContent = o.label; b.dataset.effect = o.effect;
+        b.addEventListener("click", function () {
+          api("POST", "/v1/effect", { effect: o.effect }).then(function (j) {
+            toast(j && j.accepted ? o.label + " started" : ((j && j.error) || o.label + " didn't start"));
+            poll();
+          }, function () { toast(o.label + " didn't start"); poll(); });
+        });
+        fxBox.appendChild(b);
+      });
+      fxBox.dataset.sig = fxSig;
+    }
+    Array.prototype.forEach.call(fxBox.children, function (b) { b.disabled = fx.enabled === false; });
+    var fxNote = $("#effectsNote");
+    if (!fxNote.dataset.text) fxNote.dataset.text = fxNote.textContent;
+    fxNote.classList.toggle("warnText", fx.enabled === false);
+    fxNote.textContent = fx.enabled === false ? "Turn on Director events in Vector to play effects."
+                                              : fxNote.dataset.text;
     $("#speedCurveVal").textContent = typeof sc.p0_max_hz === "number" ? "ReStim P0 max " + Math.round(sc.p0_max_hz) + " Hz" : "";
     var pc = s.prostate_control || {};
     chips("prostateMode", (pc.options || []).map(function (o) { return { value: o.key, label: o.label.replace(" -> ", " \u2192 ") }; }),

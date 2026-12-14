@@ -158,6 +158,10 @@ def test_websocket_frame_roundtrip_and_intiface_command_routing():
 def test_intiface_server_roundtrip_motorbunny_and_domi():
     received: list[dict] = []
     ready = threading.Event()
+    # Set once the server has read everything a client sent and the connection is closed.
+    # The first client's stop (a zero ScalarCmd) can still be in flight after disconnect()
+    # returns; without waiting, it lands in `received` after the Domi check clears it.
+    conn_done = threading.Event()
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.bind(("127.0.0.1", 0))
     server.listen(1)
@@ -217,6 +221,7 @@ def test_intiface_server_roundtrip_motorbunny_and_domi():
                                 }
                             }]).encode()))
                             ready.set()
+            conn_done.set()
 
     thread = threading.Thread(target=_serve, daemon=True)
     thread.start()
@@ -240,6 +245,8 @@ def test_intiface_server_roundtrip_motorbunny_and_domi():
         assert rotates[0]["Rotations"][0]["Clockwise"] is False
 
         # Domi 2 (ScalarCmd only): sends vibration without sending RotateCmd
+        assert conn_done.wait(timeout=3.0)  # first connection fully drained
+        conn_done.clear()
         received.clear()
         ready.clear()
         out2 = MotorbunnyOutput()

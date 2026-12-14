@@ -41,7 +41,8 @@ from .endpoints import validate_output_endpoints
 from dataclasses import fields as dataclass_fields
 from .output_config import OutputConfig, freeze_curves
 from .prostate_harmony import DEFAULT_HARMONY_LABEL, HARMONY_LABELS, resolve_harmony
-from .pulse_speed import DEFAULT_P0_MAX_HZ, P0_RANGE_MAX_HZ, P0_RANGE_MIN_HZ, clamp_p0_max
+from .pulse_speed import (DEFAULT_P0_MAX_HZ, P0_RANGE_MAX_HZ, P0_RANGE_MIN_HZ, RESTLESS_PRESETS,
+                          clamp_p0_max, resolve_restless)
 from .input_pipeline import InputPipeline, TempoController
 from .output_composer import OutputComposer
 from .gwendolyn_band import BandRefused, GwendolynBand
@@ -335,6 +336,8 @@ class VectorApp:
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
         "director_enabled", "director_host", "director_port", "director_events_enabled",
         "event_volume_headroom_auto", "pulse_speed_curve", "restim_p0_max_hz",
+        "pulse_duty_cycle", "restim_c0_min_hz", "restim_c0_max_hz",
+        "restim_p1_min_cycles", "restim_p1_max_cycles", "restim_burst_gap", "pulse_restless",
         "director_lan_remote", "director_remote_pin", "director_remote_lock_session",
         "top_focus_nominal_ceiling", "top_focus_strength", "bottom_focus_strength",
         "top_spatial_gain_step_percent", "bottom_spatial_gain_step_percent",
@@ -427,6 +430,13 @@ class VectorApp:
         self.event_volume_headroom_auto = tk.BooleanVar(value=False)
         self.pulse_speed_curve = tk.BooleanVar(value=False)
         self.restim_p0_max_hz = tk.DoubleVar(value=DEFAULT_P0_MAX_HZ)
+        self.pulse_duty_cycle = tk.BooleanVar(value=False)
+        self.restim_c0_min_hz = tk.DoubleVar(value=500.0)
+        self.restim_c0_max_hz = tk.DoubleVar(value=1000.0)
+        self.restim_p1_min_cycles = tk.DoubleVar(value=4.0)
+        self.restim_p1_max_cycles = tk.DoubleVar(value=10.0)
+        self.restim_burst_gap = tk.BooleanVar(value=True)
+        self.pulse_restless = tk.DoubleVar(value=0.0)
         # Tablet remote (alpha100): off by default; the PIN is made the first time it is needed.
         self.director_lan_remote = tk.BooleanVar(value=False)
         self.director_remote_pin = tk.StringVar(value="")
@@ -2106,6 +2116,17 @@ class VectorApp:
                                       "body": {"enabled": "bool", "p0_max_hz": "ReStim P0 limit max"},
                                       "note": "Reads P0 as a 0-1 speed: 0 = 0.5 s burst gap, 1 = 5 ms. "
                                               "Best with ReStim 'Use burst gap' ticked."},
+                "effects": {"enabled": True, "endpoint": "/v1/effect",
+                            "body": {"effect": "heartbeat|breath|caress|tap_tap|shiver",
+                                     "duration_seconds": "optional", "bpm": "heartbeat only, 40-120"},
+                            "note": "Named body-like gestures played through Director events "
+                                    "(Director events must be enabled)."},
+                "pulse_texture": {"enabled": True, "endpoint": "/v1/pulse/texture",
+                                  "body": {"duty_cycle": "bool", "restless": "off|low|medium|high or 0-100",
+                                           "shiver": "true = play the shiver event now"},
+                                  "note": "Duty cycle keeps the pulse's on/off proportions at every pulse "
+                                          "rate; Restless adds a slow zero-mean pulse-rate wobble and "
+                                          "ReStim's per-pulse randomness (P2)."},
                 "primary_l0_direction": {"enabled": True, "endpoint": "/v1/primary/l0-direction",
                                          "body": {"reverse_l0": "bool"}, "four_phase_only": True,
                                          "note": "Reverses the 4-phase (E1-E4) primary spatial path for every "
@@ -2338,6 +2359,8 @@ class VectorApp:
             "prostate_control": self._prostate_control_state(),
             "primary_l0_direction": self._primary_l0_direction_state(),
             "pulse_speed_curve": self._pulse_speed_curve_state(),
+            "pulse_texture": self._pulse_texture_state(),
+            "effects": self._effects_state(),
             "passage": self.passage.snapshot(),
             "motion_source": self.generated_motion.snapshot(),
             "restim": {
@@ -2426,7 +2449,41 @@ class VectorApp:
             "capabilities": self._director_capabilities(),
         }
 
-    def _trigger_director_event(self, body: dict) -> tuple[int, dict]:
+    EFFECTS = ("heartbeat", "breath", "caress", "tap_tap", "shiver")
+    HEARTBEAT_BPM_RANGE = (40.0, 120.0)
+
+    def _effects_state(self) -> dict:
+        catalog = self.DIRECTOR_EVENT_CATALOG
+        return {"enabled": bool(self.director_events_enabled.get()),
+                "options": [{"effect": name, "label": catalog[name][0],
+                             "default_seconds": catalog[name][2]}
+                            for name in self.EFFECTS if name in catalog],
+                "heartbeat_bpm_range": list(self.HEARTBEAT_BPM_RANGE)}
+
+    def _play_effect(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/effect {"effect": name, "duration_seconds": n (optional), "bpm": n (heartbeat)}."""
+        body = body if isinstance(body, dict) else {}
+        effect = str(body.get("effect", "")).strip().lower().replace("-", "_")
+        if effect not in self.EFFECTS:
+            return 400, {"ok": False, "error": "effect must be one of " + ", ".join(self.EFFECTS)}
+        request = {"event": effect}
+        if "duration_seconds" in body:
+            request["duration_seconds"] = body["duration_seconds"]
+        extra = {}
+        if "bpm" in body:
+            if effect != "heartbeat":
+                return 400, {"ok": False, "error": "bpm is only for heartbeat"}
+            try:
+                bpm = float(body["bpm"])
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "bpm must be a number"}
+            if bpm != bpm:
+                return 400, {"ok": False, "error": "bpm must be a number"}
+            low, high = self.HEARTBEAT_BPM_RANGE
+            extra["beat_hz"] = min(high, max(low, bpm)) / 60.0
+        return self._trigger_director_event(request, extra_params=extra)
+
+    def _trigger_director_event(self, body: dict, extra_params: dict | None = None) -> tuple[int, dict]:
         if not self.director_events_enabled.get():
             return 409, {"ok": False, "error": "Director custom events are disabled in Vector"}
         event_id = str(body.get("event", "")).strip()
@@ -2445,6 +2502,7 @@ class VectorApp:
             }
         now = time.monotonic()
         params = dict(self.DIRECTOR_EVENT_PARAM_OVERRIDES.get(event_id, {}))
+        params.update(extra_params or {})
         params["duration_ms"] = int(round(duration * 1000.0))
         if not self.event_engine.schedule_trigger(event_id, params, now):
             return 500, {"ok": False, "error": "event recipe could not be expanded"}
@@ -2516,6 +2574,10 @@ class VectorApp:
                     request.status, request.response = self._set_primary_l0_direction(request.body)
                 elif request.method == "POST" and request.path == "/v1/pulse/speed-curve":
                     request.status, request.response = self._set_pulse_speed_curve(request.body)
+                elif request.method == "POST" and request.path == "/v1/effect":
+                    request.status, request.response = self._play_effect(request.body)
+                elif request.method == "POST" and request.path == "/v1/pulse/texture":
+                    request.status, request.response = self._set_pulse_texture(request.body)
                 elif request.method == "POST" and request.path == "/v1/prostate/control":
                     request.status, request.response = self._set_prostate_control(request.body)
                 elif request.method == "POST" and request.path == "/v1/motion-mode":
@@ -2875,6 +2937,8 @@ class VectorApp:
             "prostate_control": self._prostate_control_state(),
             "primary_l0_direction": self._primary_l0_direction_state(),
             "pulse_speed_curve": self._pulse_speed_curve_state(),
+            "pulse_texture": self._pulse_texture_state(),
+            "effects": self._effects_state(),
             "texture": {
                 "active": self._active_director_profile("texture"),
                 "options": [{"label": label, "saved": label in self._director_texture_profiles}
@@ -3868,6 +3932,55 @@ class VectorApp:
             self.restim_p0_max_hz.set(p0_max)
         self.applier.commit()
         return 200, {"ok": True, "pulse_speed_curve": self._pulse_speed_curve_state()}
+
+    def _pulse_texture_state(self) -> dict:
+        try:
+            restless = int(round(min(100.0, max(0.0, float(self.pulse_restless.get())))))
+        except (tk.TclError, ValueError):
+            restless = 0
+        label = next((name for name, pct in RESTLESS_PRESETS.items() if pct == restless), "custom")
+        return {"duty_cycle": bool(self.pulse_duty_cycle.get()), "restless": restless,
+                "restless_label": label, "restless_presets": dict(RESTLESS_PRESETS),
+                "shiver_available": "shiver" in self.DIRECTOR_EVENT_CATALOG}
+
+    def _set_pulse_texture(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/pulse/texture {"duty_cycle": bool, "restless": preset|0-100, "shiver": true}."""
+        body = body if isinstance(body, dict) else {}
+        if not any(key in body for key in ("duty_cycle", "restless", "shiver")):
+            return 400, {"ok": False, "error": "send duty_cycle, restless and/or shiver"}
+        duty = None
+        if "duty_cycle" in body:
+            duty = self._parse_reverse(body.get("duty_cycle"))
+            if duty is None:
+                return 400, {"ok": False, "error": "duty_cycle must be true or false"}
+        restless = None
+        if "restless" in body:
+            restless = resolve_restless(body.get("restless"))
+            if restless is None:
+                return 400, {"ok": False, "error": "restless must be off, low, medium, high or 0-100"}
+        shiver = None
+        if "shiver" in body:
+            shiver = self._parse_reverse(body.get("shiver"))
+            if shiver is None:
+                return 400, {"ok": False, "error": "shiver must be true"}
+        if duty is not None:
+            self.pulse_duty_cycle.set(duty)
+        if restless is not None:
+            self.pulse_restless.set(float(restless))
+        if duty is not None or restless is not None:
+            self.applier.commit()
+        response = {"ok": True}
+        if shiver:
+            status, event = self._trigger_director_event({"event": "shiver"})
+            response["shiver"] = event
+            if status >= 400:
+                response["ok"] = duty is not None or restless is not None
+                response["error"] = event.get("error", "shiver could not start")
+                if not response["ok"]:
+                    response["pulse_texture"] = self._pulse_texture_state()
+                    return status, response
+        response["pulse_texture"] = self._pulse_texture_state()
+        return 200, response
 
     def _prostate_control_state(self) -> dict:
         """Prostate control mode (Classic or Mode 1-4) and the Prostate-only L0 reverse."""

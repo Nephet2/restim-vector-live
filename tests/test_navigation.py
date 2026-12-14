@@ -33,6 +33,10 @@ class NavigationTests(unittest.TestCase):
         }
         self.guards.enter_context(patch.object(self.root, "after", return_value="disabled"))
         self.app = VectorApp(self.root)
+        # The window is shown for real and takes keyboard focus: switch off Vector's keyboard
+        # shortcuts (space = Neutral, Return = Resume, Esc = STOP) so typing elsewhere during a
+        # test run cannot press them.
+        self.app.controller_enabled.set(False)
         self.root.geometry("980x720")
         self.root.deiconify()
         self.root.update()
