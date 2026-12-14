@@ -343,6 +343,14 @@ def build_live_feel_tab(app, body: ttk.Frame) -> None:
                    ).pack(side="left", padx=(4 if label == "Gentle" else 2, 0))
     ttk.Label(shape_row, textvariable=app.l0_shaping_status, foreground="#4b5563").pack(side="left", padx=10)
 
+    # 4-phase primary L0 direction (same setting as the Four-Phase Spatial Output card).
+    reverse_row = ttk.Frame(core)
+    reverse_row.grid(row=3, column=1, columnspan=4, sticky="w", padx=6, pady=(6, 0))
+    ttk.Checkbutton(reverse_row, text="Reverse L0 direction (4-phase primary)", variable=app.four_phase_invert,
+                    command=lambda: app.applier.commit()).pack(side="left")
+    ttk.Label(reverse_row, text="Only affects a 4-phase (E1–E4) primary output.",
+              foreground=FOUR_PHASE_NOTE_COLOUR).pack(side="left", padx=(10, 0))
+
     # 2. Volume & Response
     vol = _card(body, "Volume & Response", 1, 0)
     app.area_targets["Volume response"] = ("live", vol)
@@ -593,6 +601,8 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     ttk.Label(top_row, text="Sequence blend:").pack(side="left", padx=(14, 4))
     app.electrode_morph_bar = ttk.Progressbar(top_row, orient="horizontal", mode="determinate", maximum=1.0, length=110)
     app.electrode_morph_bar.pack(side="left")
+    ttk.Checkbutton(top_row, text="Reverse L0 direction", variable=app.four_phase_invert,
+                    command=lambda: app.applier.commit()).pack(side="left", padx=(14, 0))
 
     spatial_note = ttk.Label(spatial_card, wraplength=820, justify="left", foreground="#4b5563")
     spatial_note.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(2, 8))
@@ -763,9 +773,6 @@ def _build_moving_focus_frame(app, frame: ttk.LabelFrame) -> None:
     sp = ttk.Spinbox(frame, from_=0, to=1, increment=0.05, textvariable=app.four_phase_return_depth, width=7)
     sp.grid(row=0, column=1, sticky="w", padx=6)
     app.applier.bind_spinbox(sp)
-    ttk.Checkbutton(frame, text="Reverse L0 direction", variable=app.four_phase_invert, command=lambda: app.applier.commit()).grid(
-        row=0, column=2, columnspan=2, sticky="w", padx=8
-    )
     ttk.Label(frame, text="Crossover width").grid(row=1, column=0, sticky="w", pady=3)
     app.applier.bind_spinbox(ttk.Spinbox(frame, from_=0.05, to=1, increment=0.05, textvariable=app.four_phase_crossover_width, width=7)).grid(
         row=1, column=1, sticky="w", padx=6

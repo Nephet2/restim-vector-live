@@ -52,7 +52,7 @@ REMOTE_POST_PATHS = frozenset({
     "/v1/stop", "/v1/neutral", "/v1/resume", "/v1/preset", "/v1/remote/levels",
     "/v1/semantic/symphony-mix", "/v1/semantic/prostate-harmony", "/v1/motion-mode",
     "/v1/semantic/texture", "/v1/semantic/variation", "/v1/semantic/primary-spatial",
-    "/v1/semantic/l0-shaping", "/v1/prostate/control",
+    "/v1/semantic/l0-shaping", "/v1/prostate/control", "/v1/primary/l0-direction",
     "/v1/semantic/top-focus", "/v1/semantic/bottom-focus",
     "/v1/spatial-gain/top", "/v1/spatial-gain/bottom",
 })
@@ -230,11 +230,11 @@ class _Handler(BaseHTTPRequestHandler):
         remote_endpoint = path.startswith("/v1/remote/") or path.startswith("/remote")
         local = is_loopback_address(self.client_address[0])
         if (remote_endpoint or not local) and not self._host_is_literal():
-            self._send(403, {"ok": False, "error": "Use the PC's IP address to reach the remote"})
+            self._refuse(403, "Use the PC's IP address to reach the remote")
             return False
         origin = self.headers.get("Origin")
         if (remote_endpoint or not local) and origin and origin != f"http://{self.headers.get('Host', '')}":
-            self._send(403, {"ok": False, "error": "cross-site request refused"})
+            self._refuse(403, "cross-site request refused")
             return False
         guard: RemoteGuard = self.server.guard  # type: ignore[attr-defined]
         refused = guard.authorize(
@@ -249,9 +249,24 @@ class _Handler(BaseHTTPRequestHandler):
             if not secrets.compare_digest(self.headers.get(REMOTE_HEADER, ""), guard.pin):
                 refused = (401, "Wrong PIN")
         if refused is not None:
-            self._send(refused[0], {"ok": False, "error": refused[1]})
+            self._refuse(refused[0], refused[1])
             return False
         return True
+
+    def _refuse(self, status: int, error: str) -> None:
+        """Answer a refused request. Its body is read (up to 64 KiB) and discarded first: closing a Windows
+        socket with unread data resets the connection, and the client would see that instead of the reply."""
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if 0 < length <= 65536:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
+        self.close_connection = True
+        self._send(status, {"ok": False, "error": error})
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -323,7 +338,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "/v1/semantic/top-focus", "/v1/semantic/bottom-focus", "/v1/semantic/tempo",
                 "/v1/semantic/symphony-mix", "/v1/semantic/prostate-harmony", "/v1/semantic/l0-shaping",
                 "/v1/spatial-gain/top", "/v1/spatial-gain/bottom", "/v1/director/level",
-                "/v1/motion-mode", "/v1/prostate/control", "/v1/passage/sequence", "/v1/passage/sequence-preview",
+                "/v1/motion-mode", "/v1/prostate/control", "/v1/primary/l0-direction", "/v1/passage/sequence", "/v1/passage/sequence-preview",
                 "/v1/passage/plan", "/v1/passage/preview", "/v1/passage/hold",
                 "/v1/passage/resume", "/v1/passage/restore",
                 "/v1/generated-motion/plan", "/v1/generated-motion/hold",

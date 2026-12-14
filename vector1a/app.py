@@ -2093,6 +2093,10 @@ class VectorApp:
                 "neutral": True,
                 "stop": {"enabled": True, "effect": "zero output and stop engine until Resume"},
                 "motion_mode": {"enabled": True, "modes": [m.value for m in MotionMode], "endpoint": "/v1/motion-mode", "transition_seconds": 2},
+                "primary_l0_direction": {"enabled": True, "endpoint": "/v1/primary/l0-direction",
+                                         "body": {"reverse_l0": "bool"}, "four_phase_only": True,
+                                         "note": "Reverses the 4-phase (E1-E4) primary spatial path for every "
+                                                 "spatial model; no effect on a 3-phase primary."},
                 "prostate_control": {"enabled": True, "endpoint": "/v1/prostate/control",
                                      "modes": ["classic"] + [f"mode_{i}" for i in range(1, len(MotionMode) + 1)],
                                      "labels": [PROSTATE_CLASSIC] + [m.value for m in MotionMode],
@@ -2319,6 +2323,7 @@ class VectorApp:
                             "stroke_range":self.engine.range_preservation_snapshot(),
                             "timing_variation":self.engine.timing_variation_snapshot()},
             "prostate_control": self._prostate_control_state(),
+            "primary_l0_direction": self._primary_l0_direction_state(),
             "passage": self.passage.snapshot(),
             "motion_source": self.generated_motion.snapshot(),
             "restim": {
@@ -2492,6 +2497,8 @@ class VectorApp:
                         self.apply_config()
                         request.status = 200
                         request.response = {"ok": True, "enabled": enabled}
+                elif request.method == "POST" and request.path == "/v1/primary/l0-direction":
+                    request.status, request.response = self._set_primary_l0_direction(request.body)
                 elif request.method == "POST" and request.path == "/v1/prostate/control":
                     request.status, request.response = self._set_prostate_control(request.body)
                 elif request.method == "POST" and request.path == "/v1/motion-mode":
@@ -2847,6 +2854,7 @@ class VectorApp:
             },
             "motion_mode": {"value": self.engine.mode.value, "options": [m.value for m in MotionMode]},
             "prostate_control": self._prostate_control_state(),
+            "primary_l0_direction": self._primary_l0_direction_state(),
             "texture": {
                 "active": self._active_director_profile("texture"),
                 "options": [{"label": label, "saved": label in self._director_texture_profiles}
@@ -3781,6 +3789,31 @@ class VectorApp:
                 self._prepare_local_input(value, now)
                 self.input_pipeline.receive_generated(value, interval_ms, now)
 
+    @staticmethod
+    def _parse_reverse(value):
+        """True/False from a bool or 'reversed'/'normal' (and on/off, true/false); None if not understood."""
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if text in ("reversed", "reverse", "on", "true"):
+            return True
+        if text in ("normal", "off", "false"):
+            return False
+        return None
+
+    def _primary_l0_direction_state(self) -> dict:
+        return {"reverse_l0": bool(self.four_phase_invert.get()), "four_phase_only": True}
+
+    def _set_primary_l0_direction(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/primary/l0-direction {"reverse_l0": bool}: the 4-phase primary spatial path direction."""
+        body = body if isinstance(body, dict) else {}
+        reverse = self._parse_reverse(body.get("reverse_l0")) if "reverse_l0" in body else None
+        if reverse is None:
+            return 400, {"ok": False, "error": "reverse_l0 must be true or false"}
+        self.four_phase_invert.set(reverse)
+        self.applier.commit()
+        return 200, {"ok": True, "primary_l0_direction": self._primary_l0_direction_state()}
+
     def _prostate_control_state(self) -> dict:
         """Prostate control mode (Classic or Mode 1-4) and the Prostate-only L0 reverse."""
         mode = prostate_mode_from_setting(self.prostate_mode.get())
@@ -3822,14 +3855,8 @@ class VectorApp:
                              "modes": ["classic"] + [f"mode_{i}" for i in range(1, len(MotionMode) + 1)]}
         reverse = None
         if "reverse_l0" in body:
-            value = body.get("reverse_l0")
-            if isinstance(value, bool):
-                reverse = value
-            elif str(value).strip().lower() in ("reversed", "reverse", "on", "true"):
-                reverse = True
-            elif str(value).strip().lower() in ("normal", "off", "false"):
-                reverse = False
-            else:
+            reverse = self._parse_reverse(body.get("reverse_l0"))
+            if reverse is None:
                 return 400, {"ok": False, "error": "reverse_l0 must be true or false"}
         if mode is None and reverse is None:
             return 400, {"ok": False, "error": "send prostate_mode and/or reverse_l0"}

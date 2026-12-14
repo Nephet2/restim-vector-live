@@ -157,6 +157,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="group"><div class="name">Symphony mix <b data-cur="symphony"></b></div><div class="chips wide" id="symphony"></div></div>
     <div class="group"><div class="name">Prostate harmony <b data-cur="harmony"></b></div><div class="chips wide" id="harmony"></div></div>
     <div class="group"><div class="name">Motion mode</div><div class="chips wide" id="motion"></div></div>
+    <div class="group"><div class="name">L0 direction &middot; 4-phase primary</div><div class="chips" id="primaryReverseMix"></div></div>
   </section>
 
   <section class="card lockable">
@@ -175,9 +176,10 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
 
   <section class="card lockable">
     <h2>Top &middot; 4-phase only</h2>
-    <div class="note4">Primary Spatial and Top Focus only change a 4-phase (E1&ndash;E4) primary output. On 3-phase they have no effect.</div>
+    <div class="note4">Primary Spatial, Top Focus and L0 direction only change a 4-phase (E1&ndash;E4) primary output. On 3-phase they have no effect.</div>
     <div class="group"><div class="name">Primary spatial</div><div class="chips wide" id="primarySpatial"></div></div>
     <div class="group"><div class="name">Top focus</div><div class="chips" id="topFocus"></div></div>
+    <div class="group"><div class="name">L0 direction</div><div class="chips" id="primaryReverseTop"></div></div>
   </section>
 
   <section class="card lockable">
@@ -319,6 +321,11 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     chips("symphony", captured(s.symphony_mix), (s.symphony_mix || {}).active, "/v1/semantic/symphony-mix", "symphony_mix");
     chips("harmony", simple((s.prostate_harmony || {}).options), (s.prostate_harmony || {}).active,
           "/v1/semantic/prostate-harmony", "prostate_harmony");
+    var pd = s.primary_l0_direction || {};
+    var pdNow = pd.reverse_l0 === undefined ? null : (pd.reverse_l0 ? "reversed" : "normal");
+    var pdOpts = [{ value: "normal", label: "Normal" }, { value: "reversed", label: "Reversed" }];
+    chips("primaryReverseMix", pdOpts, pdNow, "/v1/primary/l0-direction", "reverse_l0");
+    chips("primaryReverseTop", pdOpts, pdNow, "/v1/primary/l0-direction", "reverse_l0");
     var pc = s.prostate_control || {};
     chips("prostateMode", (pc.options || []).map(function (o) { return { value: o.key, label: o.label.replace(" -> ", " \u2192 ") }; }),
           pc.key, "/v1/prostate/control", "prostate_mode");
