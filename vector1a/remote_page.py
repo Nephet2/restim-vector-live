@@ -158,6 +158,8 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="group"><div class="name">Prostate harmony <b data-cur="harmony"></b></div><div class="chips wide" id="harmony"></div></div>
     <div class="group"><div class="name">Motion mode</div><div class="chips wide" id="motion"></div></div>
     <div class="group"><div class="name">L0 direction</div><div class="chips" id="primaryReverseMix"></div></div>
+    <div class="group"><div class="name">Pulse speed curve <b id="speedCurveVal"></b></div><div class="chips" id="speedCurve"></div></div>
+    <p class="small" style="margin:6px 0 0">On: pulse frequency is read as a slow&rarr;fast speed (0.5 s to 5 ms between bursts). Best with ReStim &ldquo;Use burst gap&rdquo; ticked.</p>
   </section>
 
   <section class="card lockable">
@@ -332,6 +334,10 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     var pdOpts = [{ value: "normal", label: "Normal" }, { value: "reversed", label: "Reversed" }];
     chips("primaryReverseMix", pdOpts, pdNow, "/v1/primary/l0-direction", "reverse_l0");
     chips("primaryReverseTop", pdOpts, pdNow, "/v1/primary/l0-direction", "reverse_l0");
+    var sc = s.pulse_speed_curve || {};
+    chips("speedCurve", [{ value: "off", label: "Off" }, { value: "on", label: "On" }],
+          sc.enabled === undefined ? null : (sc.enabled ? "on" : "off"), "/v1/pulse/speed-curve", "enabled");
+    $("#speedCurveVal").textContent = typeof sc.p0_max_hz === "number" ? "ReStim P0 max " + Math.round(sc.p0_max_hz) + " Hz" : "";
     var pc = s.prostate_control || {};
     chips("prostateMode", (pc.options || []).map(function (o) { return { value: o.key, label: o.label.replace(" -> ", " \u2192 ") }; }),
           pc.key, "/v1/prostate/control", "prostate_mode");

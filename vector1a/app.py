@@ -41,6 +41,7 @@ from .endpoints import validate_output_endpoints
 from dataclasses import fields as dataclass_fields
 from .output_config import OutputConfig, freeze_curves
 from .prostate_harmony import DEFAULT_HARMONY_LABEL, HARMONY_LABELS, resolve_harmony
+from .pulse_speed import DEFAULT_P0_MAX_HZ, P0_RANGE_MAX_HZ, P0_RANGE_MIN_HZ, clamp_p0_max
 from .input_pipeline import InputPipeline, TempoController
 from .output_composer import OutputComposer
 from .gwendolyn_band import BandRefused, GwendolynBand
@@ -333,7 +334,7 @@ class VectorApp:
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
         "director_enabled", "director_host", "director_port", "director_events_enabled",
-        "event_volume_headroom_auto",
+        "event_volume_headroom_auto", "pulse_speed_curve", "restim_p0_max_hz",
         "director_lan_remote", "director_remote_pin", "director_remote_lock_session",
         "top_focus_nominal_ceiling", "top_focus_strength", "bottom_focus_strength",
         "top_spatial_gain_step_percent", "bottom_spatial_gain_step_percent",
@@ -424,6 +425,8 @@ class VectorApp:
         self.director_status = tk.StringVar(value="DIRECTOR: OFF")
         self.director_events_enabled = tk.BooleanVar(value=False)
         self.event_volume_headroom_auto = tk.BooleanVar(value=False)
+        self.pulse_speed_curve = tk.BooleanVar(value=False)
+        self.restim_p0_max_hz = tk.DoubleVar(value=DEFAULT_P0_MAX_HZ)
         # Tablet remote (alpha100): off by default; the PIN is made the first time it is needed.
         self.director_lan_remote = tk.BooleanVar(value=False)
         self.director_remote_pin = tk.StringVar(value="")
@@ -2099,6 +2102,10 @@ class VectorApp:
                 "l0_sync": {"enabled": True, "endpoint": "/v1/l0/sync-trim", "range_ms": [-500, 500],
                             "body": {"trim_ms": "absolute ms", "delta_ms": "relative ms"},
                             "note": "Added to the look-ahead delay: + makes strokes later against the video."},
+                "pulse_speed_curve": {"enabled": True, "endpoint": "/v1/pulse/speed-curve",
+                                      "body": {"enabled": "bool", "p0_max_hz": "ReStim P0 limit max"},
+                                      "note": "Reads P0 as a 0-1 speed: 0 = 0.5 s burst gap, 1 = 5 ms. "
+                                              "Best with ReStim 'Use burst gap' ticked."},
                 "primary_l0_direction": {"enabled": True, "endpoint": "/v1/primary/l0-direction",
                                          "body": {"reverse_l0": "bool"}, "four_phase_only": True,
                                          "note": "Reverses the 4-phase (E1-E4) primary spatial path for every "
@@ -2330,6 +2337,7 @@ class VectorApp:
                             "timing_variation":self.engine.timing_variation_snapshot()},
             "prostate_control": self._prostate_control_state(),
             "primary_l0_direction": self._primary_l0_direction_state(),
+            "pulse_speed_curve": self._pulse_speed_curve_state(),
             "passage": self.passage.snapshot(),
             "motion_source": self.generated_motion.snapshot(),
             "restim": {
@@ -2506,6 +2514,8 @@ class VectorApp:
                         request.response = {"ok": True, "enabled": enabled}
                 elif request.method == "POST" and request.path == "/v1/primary/l0-direction":
                     request.status, request.response = self._set_primary_l0_direction(request.body)
+                elif request.method == "POST" and request.path == "/v1/pulse/speed-curve":
+                    request.status, request.response = self._set_pulse_speed_curve(request.body)
                 elif request.method == "POST" and request.path == "/v1/prostate/control":
                     request.status, request.response = self._set_prostate_control(request.body)
                 elif request.method == "POST" and request.path == "/v1/motion-mode":
@@ -2864,6 +2874,7 @@ class VectorApp:
             "motion_mode": {"value": self.engine.mode.value, "options": [m.value for m in MotionMode]},
             "prostate_control": self._prostate_control_state(),
             "primary_l0_direction": self._primary_l0_direction_state(),
+            "pulse_speed_curve": self._pulse_speed_curve_state(),
             "texture": {
                 "active": self._active_director_profile("texture"),
                 "options": [{"label": label, "saved": label in self._director_texture_profiles}
@@ -3823,6 +3834,40 @@ class VectorApp:
         self.four_phase_invert.set(reverse)
         self.applier.commit()
         return 200, {"ok": True, "primary_l0_direction": self._primary_l0_direction_state()}
+
+    def _pulse_speed_curve_state(self) -> dict:
+        try:
+            p0_max = clamp_p0_max(self.restim_p0_max_hz.get())
+        except tk.TclError:
+            p0_max = DEFAULT_P0_MAX_HZ
+        return {"enabled": bool(self.pulse_speed_curve.get()), "p0_max_hz": p0_max,
+                "range_hz": [P0_RANGE_MIN_HZ, P0_RANGE_MAX_HZ]}
+
+    def _set_pulse_speed_curve(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/pulse/speed-curve {"enabled": bool, "p0_max_hz": number (optional)}."""
+        body = body if isinstance(body, dict) else {}
+        if "enabled" not in body and "p0_max_hz" not in body:
+            return 400, {"ok": False, "error": "send enabled and/or p0_max_hz"}
+        enabled = None
+        if "enabled" in body:
+            enabled = self._parse_reverse(body.get("enabled"))
+            if enabled is None:
+                return 400, {"ok": False, "error": "enabled must be true or false"}
+        p0_max = None
+        if "p0_max_hz" in body:
+            try:
+                wanted = float(body.get("p0_max_hz"))
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "p0_max_hz must be a number"}
+            if wanted != wanted:
+                return 400, {"ok": False, "error": "p0_max_hz must be a number"}
+            p0_max = clamp_p0_max(wanted)
+        if enabled is not None:
+            self.pulse_speed_curve.set(enabled)
+        if p0_max is not None:
+            self.restim_p0_max_hz.set(p0_max)
+        self.applier.commit()
+        return 200, {"ok": True, "pulse_speed_curve": self._pulse_speed_curve_state()}
 
     def _prostate_control_state(self) -> dict:
         """Prostate control mode (Classic or Mode 1-4) and the Prostate-only L0 reverse."""

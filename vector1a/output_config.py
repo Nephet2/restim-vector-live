@@ -80,6 +80,8 @@ class OutputConfig:
     pulse_width_damping: float = 0.0
     prostate_harmony_style: str = "Unison (same as Primary)"
     event_volume_headroom_auto: bool = False
+    pulse_speed_curve: bool = False
+    restim_p0_max_hz: float = 100.0
 
 
 def freeze_curves(curves):

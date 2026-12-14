@@ -32,6 +32,21 @@ def numbered_mode_box(parent, variable, **kwargs):
 PROSTATE_CLASSIC = "Classic prostate"
 
 
+REVERSE_FADE_SECONDS = 0.5
+
+
+def reverse_fade_weight(start_weight: float, target: float, started_at: float, now: float) -> float:
+    """0 = as is, 1 = mirrored: eases from start_weight to target over REVERSE_FADE_SECONDS."""
+    amount = min(1.0, max(0.0, (now - started_at) / REVERSE_FADE_SECONDS))
+    amount = amount * amount * (3 - 2 * amount)
+    return start_weight + (target - start_weight) * amount
+
+
+def mirrored(position: float, weight: float) -> float:
+    """Position mirrored (x -> 1 - x) by weight 0..1; passes through the centre half-way."""
+    return position + weight * (1.0 - 2.0 * position)
+
+
 def prostate_mode_from_setting(value):
     """Saved Prostate mode -> MotionMode, or None for the classic prostate path."""
     try:

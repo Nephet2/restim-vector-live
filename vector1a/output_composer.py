@@ -7,10 +7,11 @@ from typing import Mapping
 import math
 import time
 from .engine import OutputSample
-from .motion import MotionMode
+from .motion import MotionMode, mirrored, reverse_fade_weight
 from .output_config import OutputConfig
 from .output_ranges import match_volume_response
 from .gwendolyn_band import apply_band
+from .pulse_speed import hz_to_p0, speed_to_p0
 from .custom_spatial import evaluate_curves
 from .prostate_harmony import apply_harmony, resolve_harmony
 from .howl_conversion import LiveConversion, positional as howl_positional
@@ -41,6 +42,11 @@ class OutputComposer:
         self.applied_motion_mode = None
         self._keyframe_arc_applied = False
         self._mode_from = None
+        # 4-phase Reverse L0 fades over REVERSE_FADE_SECONDS instead of jumping (alpha103 local).
+        self._invert_target = None
+        self._invert_from = 0.0
+        self._invert_started = float("-inf")
+        self._invert_weight = 0.0
         self._mode_changed_at = 0.0
         self._last_spatial = None
         self.engine = engine
@@ -148,8 +154,21 @@ class OutputComposer:
         self._four_phase_effective_group_delay = 0.0
         self._four_phase_group_delay_last_time = None
 
+    def _update_invert(self, config, now: float) -> None:
+        target = 1.0 if config.four_phase_invert else 0.0
+        if self._invert_target is None:
+            self._invert_from, self._invert_started = target, float("-inf")
+        elif target != self._invert_target:
+            self._invert_from, self._invert_started = self._invert_weight, now
+        self._invert_target = target
+        self._invert_weight = reverse_fade_weight(self._invert_from, target, self._invert_started, now)
+
+    def _invert_weight_for(self, config) -> float:
+        target = 1.0 if config.four_phase_invert else 0.0
+        return self._invert_weight if self._invert_target == target else target
+
     def _spatial_path(self, output_l0: float, variation_depth: float = 1.0, *, config) -> float:
-        return 1.0 - output_l0 if config.four_phase_invert else output_l0
+        return mirrored(output_l0, self._invert_weight_for(config))
 
 
     def _four_phase_profile(
@@ -302,10 +321,11 @@ class OutputComposer:
         if abs(motion_delta) > 0.0005:
             self._motion_send_direction = 1 if motion_delta > 0 else -1
         self._motion_send_last_l0 = sample.output_l0
+        self._update_invert(config, sample.due_at)
         howl_mode = config.four_phase_spatial_model.startswith("Howl ")
         match_intensity = config.match_spatial_intensity
         if howl_mode or match_intensity:
-            source_l0 = 1-sample.raw_l0 if config.four_phase_invert else sample.raw_l0
+            source_l0 = mirrored(sample.raw_l0, self._invert_weight_for(config))
             self._howl_frame = self._howl_converter.sample(
                 sample.calculated_at, source_l0,
                 config.four_phase_spatial_model if howl_mode else "Howl Positional",
@@ -439,7 +459,7 @@ class OutputComposer:
             low = min(100.0, max(1.0, config.howl_freq_min))
             high = min(100.0, max(low, config.howl_freq_max))
             hz = low + (high-low) * self._howl_frame.frequency
-            primary_pulse_frequency = (hz-1)/99
+            primary_pulse_frequency = hz_to_p0(hz, config.restim_p0_max_hz)
             cycles = round(5 + min(1.0, max(0.0, config.howl_thump))*15*(1-(min(50, max(1, hz))-1)/49)**1.5)
             primary_pulse_width = (cycles-3)/17
         primary_frequency, primary_pulse_frequency, primary_pulse_rise, primary_pulse_width = (
@@ -507,12 +527,21 @@ class OutputComposer:
         outgoing_volumes = (
             authored_overrides.get("V0", primary_volume) if authored_overrides else primary_volume,
             bottom_volume)
+        if config.pulse_speed_curve:
+            # Read P0 as a 0-1 speed (even spread of burst gaps); Howl pulse already sends Hz.
+            if not howl_pulse:
+                primary_pulse_frequency = speed_to_p0(primary_pulse_frequency, config.restim_p0_max_hz)
+            if authored_overrides and "P0" in authored_overrides:
+                authored_overrides = dict(authored_overrides)
+                authored_overrides["P0"] = speed_to_p0(authored_overrides["P0"], config.restim_p0_max_hz)
         primary_args = (
             primary_alpha, primary_beta, tuple(electrodes), primary_volume, primary_frequency,
             primary_pulse_frequency, primary_pulse_rise, primary_pulse_width)
         primary_overrides = dict(authored_overrides) if authored_overrides else None
         prostate_frequency, prostate_pulse_frequency, prostate_pulse_rise, prostate_pulse_width = (
             self._prostate_pulse(sample, config))
+        if config.pulse_speed_curve:
+            prostate_pulse_frequency = speed_to_p0(prostate_pulse_frequency, config.restim_p0_max_hz)
         prostate_args = (
             focused_alpha_prostate, focused_beta_prostate, bottom_volume,
             prostate_frequency, prostate_pulse_frequency, prostate_pulse_width,

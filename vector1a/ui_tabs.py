@@ -592,6 +592,26 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     ttk.Button(ramp_row, text="Apply mix", command=app.apply_pulse_symphony_preset).pack(side="left", padx=(0, 8))
     ttk.Button(ramp_row, text="Symphony guide…", command=app.show_pulse_guide).pack(side="right")
 
+    speed_row = ttk.Frame(pulse_card)
+    speed_row.grid(row=6, column=0, columnspan=10, sticky="ew", pady=(6, 0))
+    ttk.Checkbutton(speed_row, text="Pulse speed curve (P0 as 0–1 speed)", variable=app.pulse_speed_curve,
+                    command=lambda: app.applier.commit()).pack(side="left")
+    add_help_badge(speed_row, (
+        "Reads Vector's P0 (and a funscript pulse track) as a 0–1 speed instead of a straight "
+        "line of Hz, so every step from slow to fast feels about equally different: "
+        "0 = 0.5 s between bursts, 0.5 = 50 ms, 1 = 5 ms (as in the edger477 ReStim fork). "
+        "Tick ReStim's Volume → 'Use burst gap instead of pulse frequency' for exactly those gaps. "
+        "The same P0 settings feel slower with this on. Applies to Primary and Prostate; "
+        "Howl pulse keeps its own Hz.")).pack(side="left", padx=(2, 14))
+    ttk.Label(speed_row, text="ReStim P0 limit max (Hz):").pack(side="left")
+    p0_sp = ttk.Spinbox(speed_row, from_=20, to=1000, increment=10, textvariable=app.restim_p0_max_hz, width=6)
+    p0_sp.pack(side="left", padx=(4, 2))
+    app.applier.bind_spinbox(p0_sp)
+    add_help_badge(speed_row, (
+        "Match ReStim → Preferences → Funscript / T-Code → pulse frequency → Limit max "
+        "(Limit min 0). ReStim's default is 100; many setups use 200. Used by the pulse speed "
+        "curve and Howl pulse to send the right Hz.")).pack(side="left")
+
     # 2. Four-Phase Spatial Details & Live Potentials
     spatial_card = _card(body, "Four-Phase Spatial Output", 1, 0)
     app.area_targets["Four-phase primary motion"] = ("signal", spatial_card)

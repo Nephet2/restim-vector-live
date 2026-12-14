@@ -9,6 +9,7 @@ import threading
 import time
 from typing import Callable
 
+from .motion import mirrored, reverse_fade_weight
 from .motion import MotionCalculator, MotionMode, MotionParameters, SegmentState
 from .variety import speed_linked_depth
 from .modifier import ModifierValues, interpolate, transform_segment
@@ -231,6 +232,10 @@ class VectorEngine:
         self.prostate_mode: MotionMode | None = None
         self.prostate_calculator = MotionCalculator()
         self.prostate_reverse = False   # Mirror L0 (x -> 1 - x) for the Prostate path only.
+        # The mirror fades over REVERSE_FADE_SECONDS while running (no step jump, no rebuffer).
+        self._prostate_reverse_from = 0.0
+        self._prostate_reverse_target = 0.0
+        self._prostate_reverse_started = float("-inf")
         self.prostate_stroke_axis: str = "L0"
         self.prostate_axis_fallback_to_l0: bool = True
         self._lock = threading.RLock()
@@ -471,8 +476,17 @@ class VectorEngine:
             prostate_stroke_axis = normalize_prostate_stroke_axis(prostate_stroke_axis)
             prostate_axis_fallback_to_l0 = bool(prostate_axis_fallback_to_l0)
             axis_changed = prostate_stroke_axis != self.prostate_stroke_axis
-            mode_changed = (mode != self.mode or prostate_mode != self.prostate_mode
-                            or prostate_reverse != self.prostate_reverse or axis_changed)
+            mode_changed = (mode != self.mode or prostate_mode != self.prostate_mode or axis_changed)
+            if prostate_reverse != self.prostate_reverse:
+                now = self.clock()
+                target = 1.0 if prostate_reverse else 0.0
+                if self._state in ("Buffering", "Running"):
+                    self._prostate_reverse_from = self._prostate_reverse_weight(now)
+                    self._prostate_reverse_started = now
+                else:   # stopped: nothing is playing, apply at once
+                    self._prostate_reverse_from = target
+                    self._prostate_reverse_started = float("-inf")
+                self._prostate_reverse_target = target
             self.prostate_mode = prostate_mode
             self.prostate_reverse = prostate_reverse
             self.prostate_stroke_axis = prostate_stroke_axis
@@ -1732,6 +1746,10 @@ class VectorEngine:
             scale_response(combined, self.pulse_width_min, self.pulse_width_max),
             self.pulse_width_min, self.pulse_width_max)
 
+    def _prostate_reverse_weight(self, at_time: float) -> float:
+        return reverse_fade_weight(self._prostate_reverse_from, self._prostate_reverse_target,
+                                   self._prostate_reverse_started, at_time)
+
     def _calculate_prostate_motion(self, segment: SegmentState, at_time: float,
                                    variation_depth: float, *, spatial: bool = True
                                    ) -> tuple[float, float, tuple[float, float]]:
@@ -1739,9 +1757,10 @@ class VectorEngine:
 
         Mode 4 repair at release passes spatial=False, as Primary's does.
         """
-        if self.prostate_reverse:
-            segment = replace(segment, start_position=1.0 - segment.start_position,
-                              end_position=1.0 - segment.end_position)
+        weight = self._prostate_reverse_weight(at_time)
+        if weight > 0.0:
+            segment = replace(segment, start_position=mirrored(segment.start_position, weight),
+                              end_position=mirrored(segment.end_position, weight))
         segment = self._jitter_segment(self._modified_segment(segment, at_time), variation_depth)
         if spatial:
             alpha, beta, position, _ = self.prostate_calculator.calculate(
@@ -1801,11 +1820,9 @@ class VectorEngine:
     def _calculate_prostate(self, stroke: SegmentState, at_time: float) -> tuple[float, float]:
         # RFP tear-shaped prostate path is generated from inverted L0;
         # Reverse L0 direction uses L0 as it is.
-        if self.prostate_reverse:
-            start, end = stroke.start_position, stroke.end_position
-        else:
-            start = 1.0 - stroke.start_position
-            end = 1.0 - stroke.end_position
+        weight = self._prostate_reverse_weight(at_time)
+        start = mirrored(1.0 - stroke.start_position, weight)
+        end = mirrored(1.0 - stroke.end_position, weight)
         progress = stroke.progress(at_time) + self.prostate_phase_degrees / 180.0
         # One source stroke is half of a reciprocating 360-degree cycle. Crossing
         # either endpoint therefore continues into the mirrored neighbouring
