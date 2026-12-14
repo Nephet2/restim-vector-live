@@ -329,7 +329,7 @@ class VectorApp:
         "direct_mpc_host", "direct_mpc_port", "direct_here_host", "direct_here_port",
         "direct_deovr_host", "direct_deovr_port",
         "timeline_script_libraries", "timeline_auto_load_script", "timeline_clock_source", "timeline_interpolation",
-        "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent",
+        "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent", "l0_sync_trim_ms",
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
         "director_enabled", "director_host", "director_port", "director_events_enabled",
@@ -783,6 +783,9 @@ class VectorApp:
         self.timeline_script_smoothing_percent = tk.IntVar(value=0)
         self.l0_shaping_mode = tk.StringVar(value=AS_WRITTEN)
         self.l0_shaping_strength_percent = tk.IntVar(value=50)
+        # Sync trim (alpha103): added to the look-ahead delay; + = strokes later vs the video.
+        self.l0_sync_trim_ms = tk.IntVar(value=0)
+        self.l0_sync_status = tk.StringVar(value="")
         self.l0_shaping_status = tk.StringVar(value="As written: no shaping")
         self.timeline_manual_position = tk.DoubleVar(value=0.0)
         self.timeline_media_host = tk.StringVar(value="127.0.0.1")
@@ -1866,7 +1869,7 @@ class VectorApp:
                 pulse_mixer_kwargs[f"{axis}_secondary_invert"] = bool(getattr(self, f"{axis}_secondary_invert").get())
                 pulse_mixer_kwargs[f"{axis}_mix_percent"] = mix_pct
 
-            self.engine.configure(rate_hz=self.rate.get(), lookahead_seconds=self.lookahead.get(),
+            self.engine.configure(rate_hz=self.rate.get(), lookahead_seconds=self._effective_lookahead(),
                                   volume=self.volume.get(), mode=selected, params=params,
                                   dynamic_volume=self.dynamic_volume.get(),
                                   volume_response_min=self.volume_response_min.get(),
@@ -2093,6 +2096,9 @@ class VectorApp:
                 "neutral": True,
                 "stop": {"enabled": True, "effect": "zero output and stop engine until Resume"},
                 "motion_mode": {"enabled": True, "modes": [m.value for m in MotionMode], "endpoint": "/v1/motion-mode", "transition_seconds": 2},
+                "l0_sync": {"enabled": True, "endpoint": "/v1/l0/sync-trim", "range_ms": [-500, 500],
+                            "body": {"trim_ms": "absolute ms", "delta_ms": "relative ms"},
+                            "note": "Added to the look-ahead delay: + makes strokes later against the video."},
                 "primary_l0_direction": {"enabled": True, "endpoint": "/v1/primary/l0-direction",
                                          "body": {"reverse_l0": "bool"}, "four_phase_only": True,
                                          "note": "Reverses the 4-phase (E1-E4) primary spatial path for every "
@@ -2370,6 +2376,7 @@ class VectorApp:
                 "symphony_mix": self._active_director_profile("symphony_mix"),
                 "prostate_harmony": resolve_harmony(self.prostate_harmony_style.get()).label,
                 "l0_shaping": self._l0_shaping_state(),
+                "l0_sync": self._l0_sync_state(),
                 "anatomy_map": {
                     "top": {"E1": "glans", "E2": "shaft", "E3": "lower shaft", "E4": "root"},
                     "bottom": {"A": "prostate", "B": "anus", "C": "testicles/perineum"},
@@ -2648,6 +2655,8 @@ class VectorApp:
                         self.director_semantic_status.set(f"Prostate harmony set to {style.label}")
                         request.status = 200
                         request.response = {"ok": True, "prostate_harmony": style.label}
+                elif request.method == "POST" and request.path == "/v1/l0/sync-trim":
+                    request.status, request.response = self._set_l0_sync(request.body)
                 elif request.method == "POST" and request.path == "/v1/semantic/l0-shaping":
                     request.status, request.response = self._set_l0_shaping(request.body)
                 elif request.method == "POST" and request.path == "/v1/semantic/symphony-mix":
@@ -2873,6 +2882,7 @@ class VectorApp:
             "prostate_harmony": {"active": resolve_harmony(self.prostate_harmony_style.get()).label,
                                  "options": list(HARMONY_LABELS)},
             "l0_shaping": self._l0_shaping_state(),
+            "l0_sync": self._l0_sync_state(),
             "primary_spatial": {"value": self._primary_spatial_choice(), "four_phase_only": True,
                                 "options": [{"value": key, "label": label}
                                             for key, label in self.PRIMARY_SPATIAL_MODELS.items()]},
@@ -3866,6 +3876,54 @@ class VectorApp:
             self.prostate_reverse.set(reverse)
         self.applier.commit()
         return 200, {"ok": True, "prostate_control": self._prostate_control_state()}
+
+    SYNC_TRIM_LIMIT_MS = 500
+
+    def _sync_trim_ms(self) -> int:
+        try:
+            trim = int(self.l0_sync_trim_ms.get())
+        except (tk.TclError, ValueError):
+            trim = 0
+        return max(-self.SYNC_TRIM_LIMIT_MS, min(self.SYNC_TRIM_LIMIT_MS, trim))
+
+    def _effective_lookahead(self) -> float:
+        """Look-ahead delay plus the sync trim (never below the engine's 0.05 s minimum)."""
+        try:
+            base = float(self.lookahead.get())
+        except (tk.TclError, ValueError):
+            base = 2.0
+        trim = self._sync_trim_ms()
+        effective = max(0.05, base + trim / 1000.0)
+        if trim == 0:
+            self.l0_sync_status.set("in sync with the look-ahead delay")
+        else:
+            self.l0_sync_status.set(f"{abs(trim)} ms {'later' if trim > 0 else 'earlier'} · "
+                                    f"effective delay {effective:.3f} s")
+        return effective
+
+    def _l0_sync_state(self) -> dict:
+        try:
+            base = float(self.lookahead.get())
+        except (tk.TclError, ValueError):
+            base = 2.0
+        trim = self._sync_trim_ms()
+        return {"trim_ms": trim, "lookahead_ms": round(base * 1000),
+                "effective_ms": round(max(0.05, base + trim / 1000.0) * 1000),
+                "range_ms": [-self.SYNC_TRIM_LIMIT_MS, self.SYNC_TRIM_LIMIT_MS]}
+
+    def _set_l0_sync(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/l0/sync-trim {"trim_ms": n} (absolute) or {"delta_ms": n}; + = strokes later vs the video."""
+        body = body if isinstance(body, dict) else {}
+        key = "trim_ms" if "trim_ms" in body else "delta_ms" if "delta_ms" in body else None
+        value = body.get(key) if key else None
+        if key is None or isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            return 400, {"ok": False, "error": "send trim_ms or delta_ms as a number of milliseconds"}
+        wanted = int(round(value)) + (self._sync_trim_ms() if key == "delta_ms" else 0)
+        trim = max(-self.SYNC_TRIM_LIMIT_MS, min(self.SYNC_TRIM_LIMIT_MS, wanted))
+        self.l0_sync_trim_ms.set(trim)
+        self.applier.commit()
+        return 200, {"ok": True, "clamped": trim != wanted, "l0_sync": self._l0_sync_state()}
 
     def _l0_shaping_state(self) -> dict:
         """Current incoming L0 shaping, as reported by /v1/state and /v1/remote/state."""

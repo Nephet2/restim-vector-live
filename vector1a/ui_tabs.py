@@ -310,6 +310,20 @@ def build_live_feel_tab(app, body: ttk.Frame) -> None:
     app.applier.bind_spinbox(delay_spin)
 
     ttk.Button(core, text="Motion guide…", command=app.show_motion_guide).grid(row=0, column=4, sticky="e", padx=(12, 0))
+
+    # Sync trim (alpha103): fine timing of the incoming L0 against the video, on top of the delay.
+    trim_row = ttk.Frame(core)
+    trim_row.grid(row=1, column=4, sticky="w", padx=(14, 0), pady=(8, 0))
+    trim_lbl = ttk.Frame(trim_row)
+    trim_lbl.pack(side="left")
+    ttk.Label(trim_lbl, text="Sync trim ms").pack(side="left")
+    add_help_badge(trim_lbl, "Fine timing against the video, added to the look-ahead delay (−500 to +500 ms).\n"
+                             "+ makes the strokes happen later, − earlier. Also on the tablet remote.").pack(side="left")
+    trim_spin = ttk.Spinbox(trim_row, from_=-500, to=500, increment=10, textvariable=app.l0_sync_trim_ms, width=6)
+    trim_spin.pack(side="left", padx=(6, 0))
+    app.applier.bind_spinbox(trim_spin)
+    ttk.Label(core, textvariable=app.l0_sync_status, foreground="#4b5563").grid(
+        row=4, column=1, columnspan=4, sticky="w", padx=6, pady=(4, 0))
     core.columnconfigure(4, weight=1)
 
     # Incoming L0 shaping (alpha100): tames harsh/prickly scripts on the live MFP path.

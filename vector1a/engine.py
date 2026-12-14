@@ -483,7 +483,15 @@ class VectorEngine:
                 self._prostate_segment = SegmentState(0, now, now, 0.5, 0.5)
                 self._prostate_raw = 0.5
             self.rate_hz = max(1, min(200, int(rate_hz)))
-            self.lookahead_seconds = max(0.05, min(10.0, float(lookahead_seconds)))
+            new_lookahead = max(0.05, min(10.0, float(lookahead_seconds)))
+            shift = new_lookahead - self.lookahead_seconds
+            if abs(shift) > 1e-6 and self._queue:
+                # Move already-queued samples by the same amount (sync trim / delay change), so the
+                # timing shifts as one block instead of new and old samples interleaving.
+                self._queue = [(due + shift, seq, replace(sample, due_at=sample.due_at + shift))
+                               for due, seq, sample in self._queue]
+                heapq.heapify(self._queue)
+            self.lookahead_seconds = new_lookahead
             self.pulse_smoothing_seconds = max(0.0, min(20.0, float(pulse_smoothing_seconds)))
             self.volume = min(1.0, max(0.0, float(volume)))
             self.mode = mode

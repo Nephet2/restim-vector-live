@@ -157,7 +157,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="group"><div class="name">Symphony mix <b data-cur="symphony"></b></div><div class="chips wide" id="symphony"></div></div>
     <div class="group"><div class="name">Prostate harmony <b data-cur="harmony"></b></div><div class="chips wide" id="harmony"></div></div>
     <div class="group"><div class="name">Motion mode</div><div class="chips wide" id="motion"></div></div>
-    <div class="group"><div class="name">L0 direction &middot; 4-phase primary</div><div class="chips" id="primaryReverseMix"></div></div>
+    <div class="group"><div class="name">L0 direction</div><div class="chips" id="primaryReverseMix"></div></div>
   </section>
 
   <section class="card lockable">
@@ -168,10 +168,16 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
   </section>
 
   <section class="card lockable">
-    <h2>Smoothing (incoming L0)</h2>
+    <h2>Incoming L0 &middot; smoothing &amp; timing</h2>
     <div class="group"><div class="name">Shaping</div><div class="chips wide" id="shaping"></div></div>
     <div class="group"><div class="name">Strength <b id="shapingPercent"></b></div><div class="chips" id="shapingStrength"></div></div>
     <p class="small" id="shapingStatus" style="margin:8px 0 0"></p>
+    <div class="group" id="sync" style="margin-top:12px"><div class="name">Timing vs video <b id="syncVal"></b></div>
+      <div class="row"><button type="button" data-sync="-100">−100</button><button type="button" data-sync="-20">−20</button>
+        <button type="button" data-sync="0">0</button>
+        <button type="button" data-sync="20">+20</button><button type="button" data-sync="100">+100</button></div>
+      <p class="small" style="margin:6px 0 0">ms, up to ±500. + = strokes later, − = earlier.</p>
+    </div>
   </section>
 
   <section class="card lockable">
@@ -179,7 +185,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="note4">Primary Spatial, Top Focus and L0 direction only change a 4-phase (E1&ndash;E4) primary output. On 3-phase they have no effect.</div>
     <div class="group"><div class="name">Primary spatial</div><div class="chips wide" id="primarySpatial"></div></div>
     <div class="group"><div class="name">Top focus</div><div class="chips" id="topFocus"></div></div>
-    <div class="group"><div class="name">L0 direction</div><div class="chips" id="primaryReverseTop"></div></div>
+    <div class="group"><div class="name">L0 direction &middot; 4-phase primary</div><div class="chips" id="primaryReverseTop"></div></div>
   </section>
 
   <section class="card lockable">
@@ -343,6 +349,10 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     chips("shapingStrength", presetOptions, currentPreset, "/v1/semantic/l0-shaping", "strength");
     $("#shapingPercent").textContent = typeof sh.strength_percent === "number" ? sh.strength_percent + "%" : "";
     $("#shapingStatus").textContent = sh.status || "";
+    var sy = s.l0_sync || {};
+    $("#syncVal").textContent = typeof sy.trim_ms === "number"
+      ? (sy.trim_ms === 0 ? "0 ms" : (sy.trim_ms > 0 ? "+" : "") + sy.trim_ms + " ms \u00b7 " + (sy.trim_ms > 0 ? "later" : "earlier"))
+      : "";
     chips("motion", motionLabels((s.motion_mode || {}).options), (s.motion_mode || {}).value, "/v1/motion-mode", "mode");
     chips("primarySpatial", (s.primary_spatial || {}).options || [], (s.primary_spatial || {}).value,
           "/v1/semantic/primary-spatial", "primary_spatial");
@@ -399,6 +409,15 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
         if (cur === null) return;
         sendLevel(key, cur + Number(b.dataset.step));
       });
+    });
+  });
+  $$("[data-sync]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var step = Number(b.dataset.sync);
+      api("POST", "/v1/l0/sync-trim", step === 0 ? { trim_ms: 0 } : { delta_ms: step }).then(function (j) {
+        if (j && j.clamped) toast("Timing trim is limited to \u00b1500 ms");
+        poll();
+      }, function () { poll(); });
     });
   });
   $$("[data-gain]").forEach(function (box) {
