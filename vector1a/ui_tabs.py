@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .diagnostics_panel import DiagnosticsPanel
+from .mfp_lookahead import AXIS_CHOICES as MFP_LOOKAHEAD_AXES
 from .engine import (
     ENVELOPE_MAX_TAU,
     PRIMARY_PULSE_AXES,
@@ -142,6 +143,19 @@ def build_session_tab(app, body: ttk.Frame) -> None:
     )
     ttk.Label(mfp, text="TCP / UDP / WebSocket (/ws) on this port.", foreground="#6b7280").grid(
         row=4, column=0, columnspan=4, sticky="w", pady=(4, 0)
+    )
+    # v107: an MFP axis linked to L0 with a negative offset (e.g. A1 at -60 s) gives Vector a lookahead.
+    ttk.Label(mfp, text="Lookahead axis").grid(row=5, column=0, sticky="w", pady=(8, 0))
+    lookahead_box = ttk.Combobox(mfp, textvariable=app.mfp_lookahead_axis, values=list(MFP_LOOKAHEAD_AXES),
+                                 state="readonly", width=6)
+    lookahead_box.grid(row=5, column=1, padx=5, sticky="w", pady=(8, 0))
+    ttk.Label(mfp, textvariable=app.mfp_lookahead_status, foreground="#4b5563", width=1, anchor="w").grid(
+        row=6, column=0, columnspan=4, sticky="ew", pady=(2, 0)
+    )
+    ttk.Label(mfp, text="In MultiFunPlayer: add the axis to the output, link it to L0 and give it a "
+                        "negative offset (e.g. -60 s). Vector finds the exact offset itself.",
+              foreground="#6b7280", wraplength=420, justify="left").grid(
+        row=7, column=0, columnspan=4, sticky="w", pady=(2, 0)
     )
     mfp.columnconfigure(1, weight=1)
 

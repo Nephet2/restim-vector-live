@@ -152,6 +152,12 @@ class FunscriptTimeline:
                 actions.append(FunscriptAction(at, pos))
         if len(actions) < 2:
             raise ValueError("funscript contains too few valid actions")
+        return self.load_actions(actions, path)
+
+    def load_actions(self, actions: list[FunscriptAction], path: str = "") -> dict:
+        """Install ordered actions (seconds, 0-1) as the timeline: a file's, or v107's MFP lookahead track."""
+        if len(actions) < 2:
+            raise ValueError("timeline needs at least two actions")
         duration = actions[-1].at
         gradients = self._monotone_gradients(actions)
         arc_directions = self._keyframe_arc_directions(actions)

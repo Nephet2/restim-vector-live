@@ -143,8 +143,9 @@ class EffectApiTests(unittest.TestCase):
         self.assertEqual(self.call("POST", "/v1/event/trigger", {"event": "mcb_obey"})[0], 400)
         caps = self.call("GET", "/v1/capabilities")[1]
         self.assertNotIn("mcb_obey", [e["id"] for e in caps["custom_events"]["available"]])
-        self.app.director_events_enabled.set(False)
-        self.assertEqual(self.call("POST", "/v1/effect", {"effect": "mcb_obey"})[0], 409)
+        self.app.director_events_enabled.set(False)    # v107: the tablet still plays; the Director API does not
+        self.assertEqual(self.call("POST", "/v1/effect", {"effect": "mcb_obey"})[0], 202)
+        self.assertEqual(self.call("POST", "/v1/event/trigger", {"event": "breath"})[0], 409)
 
     def test_heartbeat_bpm_and_errors(self):
         self.app.director_events_enabled.set(True)
@@ -158,7 +159,7 @@ class EffectApiTests(unittest.TestCase):
                     {"effect": "heartbeat", "bpm": "fast"}):
             self.assertEqual(self.call("POST", "/v1/effect", bad)[0], 400, bad)
         self.app.director_events_enabled.set(False)
-        self.assertEqual(self.call("POST", "/v1/effect", {"effect": "breath"})[0], 409)
+        self.assertEqual(self.call("POST", "/v1/effect", {"effect": "breath"})[0], 202)
 
 
 class EffectRestHoldTests(EffectApiTests):
@@ -189,18 +190,24 @@ class EffectRestHoldTests(EffectApiTests):
         self.assertFalse(self.app._director_event_history[-1].get("dropped"))
 
     def test_declined_when_locked_script_stays_resting(self):
+        """Director/Gwendolyn requests are declined; a person's press plays now on a lifted floor (v107)."""
         self.app.director_events_enabled.set(True)
         self.rest(resting=True, starts_in=None, locked=True)
-        status, body = self.call("POST", "/v1/effect", {"effect": "breath"})
+        status, body = self.call("POST", "/v1/event/trigger", {"event": "breath"})
         self.assertEqual(status, 409)
         self.assertTrue(body["resting"])
         self.assertIn("rest period", body["error"])
         self.assertEqual(self.app._held_effects, [])
+        with patch.object(self.app.engine, "lift_rest_volume") as lift:
+            status, body = self.call("POST", "/v1/effect", {"effect": "breath"})
+        self.assertEqual(status, 202)
+        self.assertTrue(body["lifted"])
+        lift.assert_called_once()
 
     def test_unlocked_hold_gives_up_after_the_wait(self):
         self.app.director_events_enabled.set(True)
         self.rest(resting=True, starts_in=None, locked=False)
-        status, body = self.call("POST", "/v1/effect", {"effect": "heartbeat"})
+        status, body = self.call("POST", "/v1/event/trigger", {"event": "heartbeat"})
         self.assertEqual((status, body["held"], body["starts_in_seconds"]), (202, True, None))
         self.app._held_effects[0]["deadline"] = 0.0
         self.app._release_held_effects()
@@ -212,9 +219,11 @@ class EffectRestHoldTests(EffectApiTests):
     def test_play_anyway_cancel_and_moving(self):
         self.app.director_events_enabled.set(True)
         self.rest(resting=True, starts_in=2.0, locked=True)
-        status, body = self.call("POST", "/v1/effect", {"effect": "shiver", "when_resting": "play"})
+        with patch.object(self.app.engine, "lift_rest_volume"):
+            status, body = self.call("POST", "/v1/effect", {"effect": "shiver", "when_resting": "play"})
         self.assertEqual(status, 202)
         self.assertNotIn("held", body)
+        self.assertTrue(body["lifted"])
         self.call("POST", "/v1/effect", {"effect": "caress"})
         self.call("POST", "/v1/effect", {"effect": "caress"})       # asking twice holds it once
         self.assertEqual(len(self.app._held_effects), 1)
@@ -262,3 +271,107 @@ def test_engine_volume_resting_needs_running_and_rest_gate():
     assert eng.volume_resting() is False
     eng._state, eng.dynamic_volume = "Running", False
     assert eng.volume_resting() is False
+
+
+class ManualModeTests(EffectApiTests):
+    """v107: no Director, no funscript in Vector (SLR via MultiFunPlayer)."""
+
+    def test_unlocked_manual_press_in_a_pause_plays_lifted(self):
+        self.app.director_events_enabled.set(False)
+        with patch.object(self.app.engine, "volume_resting", return_value=True), \
+             patch.object(self.app.engine, "lift_rest_volume") as lift:
+            status, body = self.call("POST", "/v1/effect", {"effect": "breath", "duration_seconds": 20})
+        self.assertEqual(status, 202, body)
+        self.assertTrue(body["lifted"])
+        self.assertNotIn("held", body)
+        lift.assert_called_once()
+        self.assertGreater(body["started_at"], __import__("time").monotonic())     # starts after the engine delay
+
+    def test_verified_mfp_lookahead_holds_a_press_when_movement_is_near(self):
+        self.app.director_events_enabled.set(False)
+        with patch.object(self.app.engine, "volume_resting", return_value=True), \
+             patch.object(self.app.mfp_lookahead, "verified", return_value=True), \
+             patch.object(self.app.mfp_lookahead, "seconds_until_active", return_value=4.0):
+            status, body = self.call("POST", "/v1/effect", {"effect": "caress"})
+        self.assertEqual((status, body.get("held"), body.get("starts_in_seconds")), (202, True, 4.0))
+
+    def test_state_uses_the_lookahead_when_no_funscript_is_locked(self):
+        fake = {"synced": True, "source": "mfp_lookahead_axis", "lookahead_seconds": 57.0}
+        with patch.object(self.app.mfp_lookahead, "snapshot", return_value=fake):
+            self.assertEqual(self.app._timeline_or_lookahead_snapshot(), fake)
+        self.assertFalse(self.app._timeline_or_lookahead_snapshot().get("synced"))
+
+    def test_lookahead_axis_setting_and_observe(self):
+        self.assertEqual(self.app.mfp_lookahead_axis.get(), "A1")
+        self.app.mfp_lookahead_axis.set("A2")
+        self.assertEqual(self.app.mfp_lookahead.axis, "A2")
+        self.assertIn("mfp_lookahead_axis", VectorApp.SETTINGS_FIELDS)
+
+    def test_tablet_effects_state_enabled_without_director(self):
+        self.app.director_events_enabled.set(False)
+        fx = self.app._effects_state()
+        self.assertTrue(fx["enabled"])
+        self.assertFalse(fx["director_enabled"])
+
+
+def test_engine_rest_lift_reads_as_active():
+    import threading
+    from vector1a.engine import VectorEngine
+    eng = VectorEngine.__new__(VectorEngine)
+    eng._lock = threading.RLock()
+    eng.lift_rest_volume(150.0)
+    assert eng._volume_lift_until == 150.0
+    eng.lift_rest_volume(120.0)                       # never shortens a running lift
+    assert eng._volume_lift_until == 150.0
+    eng.cancel_rest_lift()
+    assert eng._volume_lift_until == 0.0
+
+
+def test_rest_lift_raises_the_sent_level_then_falls_back():
+    from vector1a.engine import VectorEngine
+    e = VectorEngine(lambda sample: None)
+    e.dynamic_volume, e.volume, e.volume_fall_seconds, e.volume_rest_level = True, 0.67, 2.0, 0.4
+    t = 100.0
+
+    def run(seconds):
+        nonlocal t
+        value = None
+        for _ in range(int(seconds / 0.02)):
+            value = e._calculate_volume(t, 0.0)
+            t += 0.02
+        return value
+    assert run(4.0) == pytest.approx(0.255, abs=0.005)            # a pause: rest floor
+    e.lift_rest_volume(t + 5.0)
+    assert run(3.0) == pytest.approx(0.6365, abs=0.005)           # an effect pressed: moving level
+    assert run(5.0) == pytest.approx(0.255, abs=0.005)            # eases back once it ends
+
+
+class SlrEndToEndTests(EffectApiTests):
+    """v107: MFP packets (L0 + A1 57 s ahead) through the app's own listener hook, then tablet presses."""
+
+    def test_packets_to_lookahead_to_rest_decisions(self):
+        import sys
+        sys.path.insert(0, "tests")
+        from test_mfp_lookahead import Clock, script
+        from vector1a.mfp_lookahead import MfpLookahead
+        from vector1a.tcode import parse_message
+        clock = Clock()
+        self.app.mfp_lookahead = MfpLookahead(clock=clock)
+        t = 0.0
+        while t < 205.0:                                   # media now 205 s; rest 200-220 s
+            for command in parse_message(f"L0{int(script(t) * 9999):04d} A1{int(script(t + 57.0) * 9999):04d}"):
+                self.app._on_mfp_command(command, clock.now)
+            clock.now += 0.05
+            t += 0.05
+            self.app.mfp_lookahead.tick(clock.now)
+        self.assertTrue(self.app.mfp_lookahead.verified(), self.app.mfp_lookahead.status())
+        self.assertAlmostEqual(self.app.mfp_lookahead.status()["offset_seconds"], 57.0, delta=0.2)
+        state = self.app._timeline_or_lookahead_snapshot()
+        self.assertEqual(state["source"], "mfp_lookahead_axis")
+        self.app.director_events_enabled.set(True)
+        with patch.object(self.app.engine, "volume_resting", return_value=True), \
+             patch.object(self.app.engine, "lift_rest_volume"):
+            status, body = self.call("POST", "/v1/event/trigger", {"event": "breath"})
+            self.assertEqual(status, 409, body)            # Gwendolyn: 15 s of rest ahead -> declined
+            status, body = self.call("POST", "/v1/effect", {"effect": "breath"})
+            self.assertTrue(body.get("lifted"), body)      # a person: plays now, floor lifted

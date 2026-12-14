@@ -1588,6 +1588,16 @@ class VectorEngine:
         progress = max(0.0, progress)
         return rest + (start - rest) * (0.5 + 0.5 * math.cos(math.pi * progress))
 
+    def lift_rest_volume(self, until: float) -> None:
+        """v107: treat the rest gate as active (the moving level) until *until* (engine clock), so an
+        effect pressed in a pause is felt; afterwards the usual fall eases back to rest."""
+        with self._lock:
+            self._volume_lift_until = max(float(getattr(self, "_volume_lift_until", 0.0) or 0.0), float(until))
+
+    def cancel_rest_lift(self) -> None:
+        with self._lock:
+            self._volume_lift_until = 0.0
+
     def volume_resting(self) -> bool:
         """True while dynamic volume sits at (or is falling to) its rest floor: an effect started now
         rides on the low rest level and is hardly felt (2026-12-15)."""
@@ -1597,7 +1607,8 @@ class VectorEngine:
     def _calculate_volume(self, at_time: float, speed_percent: float) -> float:
         if not self.dynamic_volume:
             return self._volume_response(1.0)
-        active = self._recently_driven(at_time) and speed_percent > 0.5
+        active = ((self._recently_driven(at_time) and speed_percent > 0.5)
+                  or at_time < (getattr(self, "_volume_lift_until", 0.0) or 0.0))
         ratio = self.volume_ramp_speed_ratio
         generated = ((ratio - 1.0) + min(1.0, max(0.0, speed_percent / 100.0))) / ratio
         rest = self.volume_rest_level

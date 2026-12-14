@@ -76,6 +76,7 @@ from .motorbunny_control import (
     MOTOR_AXES, MOTOR_CHANNEL_DEFAULTS, MOTOR_DRIVER_SOURCES, MotorbunnyControl,
 )
 from .generated_motion import GeneratedMotionSource, MotionPlan, PATTERNS
+from .mfp_lookahead import AXIS_CHOICES as MFP_LOOKAHEAD_AXES, DEFAULT_AXIS as MFP_LOOKAHEAD_DEFAULT_AXIS, MfpLookahead
 from .timeline import FunscriptTimeline
 from .media_clock import find_matching_events_file
 from .direct_player import DEOVR, DirectPlayerInput, HERESPHERE, MFP
@@ -334,7 +335,7 @@ class VectorApp:
         "direct_mpc_host", "direct_mpc_port", "direct_here_host", "direct_here_port",
         "direct_deovr_host", "direct_deovr_port",
         "timeline_script_libraries", "timeline_auto_load_script", "timeline_clock_source", "timeline_interpolation",
-        "timeline_events_enabled", "timeline_auto_load_events",
+        "timeline_events_enabled", "timeline_auto_load_events", "mfp_lookahead_axis",
         "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent", "l0_sync_trim_ms",
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
@@ -781,6 +782,10 @@ class VectorApp:
         self.engine.input_tick = self._tick_direct_input
         self.generated_motion = GeneratedMotionSource(self._receive_generated_l0)
         self.timeline = FunscriptTimeline()
+        # v107: MultiFunPlayer lookahead axis (A1 linked to L0 with a negative offset).
+        self.mfp_lookahead = MfpLookahead()
+        self.mfp_lookahead_axis = tk.StringVar(value=MFP_LOOKAHEAD_DEFAULT_AXIS)
+        self.mfp_lookahead_status = tk.StringVar(value="")
         self.vacuglide_control = VacuGlideControl(self.vacuglide, self._vacuglide_transport)
         self.vacuglide_control.pressure_control = self.output_control  # Civet x Pawprints VacuGlide speed
         self.vacuglide_control.load_follow_settings()  # Funscript averaging and full speed (2026-12-04)
@@ -864,6 +869,10 @@ class VectorApp:
         self.output_composer.timeline = self.timeline
         self.director_top_focus.trace_add("write", self._on_top_focus_changed)
         self.director_bottom_focus.trace_add("write", self._on_bottom_focus_changed)
+        if self.mfp_lookahead_axis.get() not in MFP_LOOKAHEAD_AXES:
+            self.mfp_lookahead_axis.set(MFP_LOOKAHEAD_DEFAULT_AXIS)
+        self.mfp_lookahead.set_axis(self.mfp_lookahead_axis.get())
+        self.mfp_lookahead_axis.trace_add("write", self._mfp_lookahead_axis_changed)
         self._build()
         self._refresh_director_profile_status()
         self._bind_controller_keys()
@@ -1170,6 +1179,7 @@ class VectorApp:
         """Capture all MFP axes; L0 still enters the proven engine separately."""
         with self._input_lock:
             if self._direct_input is None:
+                self.mfp_lookahead.observe(command.axis, command.value, received_at)
                 self.axis_router.receive(command, received_at)
                 self.engine.receive_prostate_axis(
                     command.axis, command.value, command.interval_ms, received_at
@@ -2407,7 +2417,7 @@ class VectorApp:
                                                 else round(float(diag.reversal_distance_seconds), 3)),
             },
             "future": self.engine.director_forecast(),
-            "timeline": self.timeline.snapshot(),
+            "timeline": self._timeline_or_lookahead_snapshot(),
             "custom_events": self._director_event_state(),
             "semantic": {
                 "texture": self._active_director_profile("texture"),
@@ -2530,7 +2540,8 @@ class VectorApp:
         catalog = self.DIRECTOR_EVENT_CATALOG
         effect_set = set(self.EFFECTS)
         return {
-            "enabled": bool(self.director_events_enabled.get()),
+            "enabled": True,      # v107: tablet effects work without the Director checkbox
+            "director_enabled": bool(self.director_events_enabled.get()),
             "options": [
                 {"effect": name, "label": catalog[name][0], "default_seconds": catalog[name][2]}
                 for name in self.EFFECTS if name in catalog
@@ -2603,13 +2614,17 @@ class VectorApp:
                 return 400, {"ok": False, "error": "bpm must be a number"}
             low, high = self.HEARTBEAT_BPM_RANGE
             extra["beat_hz"] = min(high, max(low, bpm)) / 60.0
-        return self._trigger_director_event(request, extra_params=extra,
+        return self._trigger_director_event(request, extra_params=extra, manual=True,
                                             library=effect if effect in library else None)
 
     def _trigger_director_event(self, body: dict, extra_params: dict | None = None,
-                                library: str | None = None) -> tuple[int, dict]:
-        """Curated events only, unless _play_effect names one library recipe (the tablet's drawer)."""
-        if not self.director_events_enabled.get():
+                                library: str | None = None, manual: bool = False) -> tuple[int, dict]:
+        """Curated events only, unless _play_effect names one library recipe (the tablet's drawer).
+
+        manual: a person pressed it (tablet /v1/effect).  v107: manual effects work without the Director
+        checkbox, and in a rest with no movement coming (or nothing known) they play at once on a raised
+        floor instead of waiting or being declined."""
+        if not manual and not self.director_events_enabled.get():
             return 409, {"ok": False, "error": "Director custom events are disabled in Vector"}
         event_id = str(body.get("event", "")).strip()
         if event_id in self.DIRECTOR_EVENT_CATALOG:
@@ -2635,12 +2650,18 @@ class VectorApp:
         params = dict(self.DIRECTOR_EVENT_PARAM_OVERRIDES.get(event_id, {}))
         params.update(extra_params or {})
         params["duration_ms"] = int(round(duration * 1000.0))
-        if body.get("when_resting") != "play" and self._effect_resting():
+        if self._effect_resting():
             # 2026-12-15: during a rest period the volume sits at its rest floor and an effect is
-            # hardly felt.  Hold it for the script's next movement, or decline if the locked
-            # timeline shows none coming soon.
-            starts_in = self.timeline.seconds_until_active(self.EFFECT_HOLD_SECONDS)
-            if starts_in is None and self.timeline.position_seconds() is not None:
+            # hardly felt.  Hold it for the script's next movement, or decline if the lookahead
+            # (locked timeline or MFP lookahead axis) shows none coming soon.  v107: a person's press,
+            # or when_resting=play, plays now with the rest floor lifted for the effect's length.
+            if body.get("when_resting") == "play":
+                return self._start_director_event(event_id, params, duration, now, lift=True)
+            source = self._lookahead_source()
+            starts_in = None if source is None else source.seconds_until_active(self.EFFECT_HOLD_SECONDS)
+            if starts_in is None and manual:
+                return self._start_director_event(event_id, params, duration, now, lift=True)
+            if starts_in is None and source is not None:
                 return 409, {"ok": False, "resting": True, "event": event_id,
                              "error": (f"rest period: the script stays resting for at least "
                                        f"{self.EFFECT_HOLD_SECONDS:g} s, so the effect would hardly be felt")}
@@ -2652,11 +2673,21 @@ class VectorApp:
                          "starts_in_seconds": starts_in, "max_wait_seconds": self.EFFECT_HOLD_SECONDS}
         return self._start_director_event(event_id, params, duration, now)
 
-    def _start_director_event(self, event_id: str, params: dict, duration: float, now: float) -> tuple[int, dict]:
-        if not self.event_engine.schedule_trigger(event_id, params, now):
+    def _start_director_event(self, event_id: str, params: dict, duration: float, now: float,
+                              lift: bool = False) -> tuple[int, dict]:
+        start_at = now
+        if lift:
+            # v107: lift the rest floor for the effect's length.  Output leaves the engine its look-ahead
+            # later than it is calculated, so the effect starts that much later to land on the lifted level.
+            delay = float(getattr(self.engine, "lookahead_seconds", 0.0) or 0.0)
+            start_at = now + delay
+            self.engine.lift_rest_volume(now + duration)
+        if not self.event_engine.schedule_trigger(event_id, params, start_at):
             return 500, {"ok": False, "error": "event recipe could not be expanded"}
-        entry = {"event": event_id, "started_at": now,
+        entry = {"event": event_id, "started_at": start_at,
                  "duration_seconds": round(duration, 3)}
+        if lift:
+            entry["lifted"] = True
         self._director_event_history.append(entry)
         return 202, {"ok": True, "accepted": True, **entry}
 
@@ -2665,9 +2696,6 @@ class VectorApp:
         if not getattr(self, "_held_effects", None):
             return
         now = time.monotonic()
-        if not self.director_events_enabled.get():
-            self._held_effects = []
-            return
         resting = self._effect_resting()
         keep = []
         for held in self._held_effects:
@@ -2681,6 +2709,29 @@ class VectorApp:
                 keep.append(held)
         self._held_effects = keep
 
+    def _timeline_or_lookahead_snapshot(self) -> dict:
+        """A locked funscript wins; otherwise a verified MFP lookahead axis stands in (v107)."""
+        snap = self.timeline.snapshot()
+        if snap.get("synced"):
+            return snap
+        lookahead = getattr(self, "mfp_lookahead", None)
+        ahead = lookahead.snapshot() if lookahead is not None else None
+        return ahead if ahead is not None else snap
+
+    def _mfp_lookahead_axis_changed(self, *_args) -> None:
+        self.mfp_lookahead.set_axis(self.mfp_lookahead_axis.get())
+        self._save_settings()
+
+    def _lookahead_source(self):
+        """What can see ahead: a locked funscript timeline, else a verified MFP lookahead axis, else None."""
+        timeline = getattr(self, "timeline", None)
+        if timeline is not None and timeline.position_seconds() is not None:
+            return timeline
+        lookahead = getattr(self, "mfp_lookahead", None)
+        if lookahead is not None and lookahead.verified():
+            return lookahead
+        return None
+
     def _effect_resting(self) -> bool:
         engine = getattr(self, "engine", None)
         return bool(engine is not None and getattr(self, "timeline", None) is not None
@@ -2689,6 +2740,9 @@ class VectorApp:
     def _clear_effects(self) -> None:
         self._held_effects = []
         self.event_engine.clear_triggers()
+        engine = getattr(self, "engine", None)
+        if engine is not None and hasattr(engine, "cancel_rest_lift"):
+            engine.cancel_rest_lift()
 
     def _drain_director_requests(self) -> None:
         while True:
@@ -4530,6 +4584,10 @@ class VectorApp:
         self._drain_controller_events()
         self._drain_director_requests()
         self._release_held_effects()
+        lookahead = getattr(self, "mfp_lookahead", None)
+        if lookahead is not None:
+            lookahead.tick()
+            self.mfp_lookahead_status.set(lookahead.status()["text"])
         desk = getattr(self, "output_desk", None)
         if desk is not None:
             desk.tick()

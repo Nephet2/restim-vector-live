@@ -499,7 +499,9 @@ class OutputComposer:
             and self.timeline is not None
             and self.event_engine.step_count > 0
         )
-        if config.director_events_enabled or timeline_events_active:
+        # v107: an effect pressed on the tablet plays without the Director checkbox.
+        effects_live = config.director_events_enabled or self.event_engine.pending_trigger_count > 0
+        if effects_live or timeline_events_active:
             # Event pulse rates are in Hz: read them against ReStim's P0 limit max.
             self.event_engine.set_pulse_frequency_max(clamp_p0_max(config.restim_p0_max_hz))
             if config.event_volume_headroom_auto:
@@ -527,7 +529,7 @@ class OutputComposer:
                 pos_s = self.timeline.position_seconds()
                 media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
                 event_values = self.event_engine.apply(media_ms, event_values)
-            if config.director_events_enabled:
+            if effects_live:
                 event_values = self.event_engine.apply_triggers(sample.due_at, event_values)
             event_set_pulse_rate = abs(event_values["pulse_frequency"]
                                        - event_base.get("P0", primary_pulse_frequency)) > 1e-9
