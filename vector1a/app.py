@@ -58,7 +58,9 @@ from .settings import load_settings, save_settings, settings_path
 from .controller import (A, B, X, Y, START, LEFT_SHOULDER, RIGHT_SHOULDER, DPAD_UP, DPAD_DOWN,
                          DPAD_LEFT, DPAD_RIGHT, XInputController, controller_snapshot)
 from .variety import fit_range_for_travel, rolling_offset, rolling_value
-from .l0_shaping import AS_WRITTEN, SHAPING_MODES, normalize_mode as normalize_shaping_mode
+from .l0_shaping import (AS_WRITTEN, KEY_BY_MODE as SHAPING_KEY_BY_MODE, MODE_DESCRIPTIONS as SHAPING_DESCRIPTIONS,
+                         SHAPING_MODES, STRENGTH_PRESETS as SHAPING_STRENGTH_PRESETS,
+                         normalize_mode as normalize_shaping_mode, resolve_mode_name as resolve_shaping_mode)
 from .director import DirectorBridge, DirectorServer, new_remote_pin
 from .vacuglide import VacuGlideOutput
 from .handy import HandyOutput
@@ -2091,6 +2093,12 @@ class VectorApp:
                 "neutral": True,
                 "stop": {"enabled": True, "effect": "zero output and stop engine until Resume"},
                 "motion_mode": {"enabled": True, "modes": [m.value for m in MotionMode], "endpoint": "/v1/motion-mode", "transition_seconds": 2},
+                "prostate_control": {"enabled": True, "endpoint": "/v1/prostate/control",
+                                     "modes": ["classic"] + [f"mode_{i}" for i in range(1, len(MotionMode) + 1)],
+                                     "labels": [PROSTATE_CLASSIC] + [m.value for m in MotionMode],
+                                     "body": {"prostate_mode": "classic | mode_1-4 | label", "reverse_l0": "bool"},
+                                     "note": "Classic = the prostate arc path; Mode 1-4 = Primary-style paths on the "
+                                             "Prostate output. reverse_l0 mirrors L0 for the Prostate path only."},
                 "passage": {"enabled": True, "endpoint": "/v1/passage/plan",
                             "factor_range": [0, 1], "targets": ["primary", "both"],
                             "clocks": ["elapsed", "media"], "total_seconds": [5, 1200],
@@ -2172,6 +2180,17 @@ class VectorApp:
                         "available": [name for name in self.SYMPHONY_MIX_PROFILE_NAMES
                                       if name in self._director_symphony_mix_profiles],
                         "endpoint": "/v1/semantic/symphony-mix",
+                    },
+                    "l0_shaping": {
+                        "endpoint": "/v1/semantic/l0-shaping",
+                        "modes": [{"key": SHAPING_KEY_BY_MODE[m], "label": m,
+                                   "description": SHAPING_DESCRIPTIONS[m]} for m in SHAPING_MODES],
+                        "strength_percent": [0, 100],
+                        "strength_presets": dict(SHAPING_STRENGTH_PRESETS),
+                        "body": {"l0_shaping": "mode key or label", "strength_percent": "0-100",
+                                 "strength": "gentle | medium | strong"},
+                        "implementation": "Smooths the live MFP L0 stream before speed, reversal and rest "
+                                          "detection; never changes levels. as_written = off.",
                     },
                     "prostate_harmony": {
                         "all_labels": list(HARMONY_LABELS),
@@ -2299,6 +2318,7 @@ class VectorApp:
                                          else PROSTATE_CLASSIC), "applied": self.output_composer.applied_motion_mode,
                             "stroke_range":self.engine.range_preservation_snapshot(),
                             "timing_variation":self.engine.timing_variation_snapshot()},
+            "prostate_control": self._prostate_control_state(),
             "passage": self.passage.snapshot(),
             "motion_source": self.generated_motion.snapshot(),
             "restim": {
@@ -2344,6 +2364,7 @@ class VectorApp:
                 "bottom_focus": self.director_bottom_focus.get(),
                 "symphony_mix": self._active_director_profile("symphony_mix"),
                 "prostate_harmony": resolve_harmony(self.prostate_harmony_style.get()).label,
+                "l0_shaping": self._l0_shaping_state(),
                 "anatomy_map": {
                     "top": {"E1": "glans", "E2": "shaft", "E3": "lower shaft", "E4": "root"},
                     "bottom": {"A": "prostate", "B": "anus", "C": "testicles/perineum"},
@@ -2471,6 +2492,8 @@ class VectorApp:
                         self.apply_config()
                         request.status = 200
                         request.response = {"ok": True, "enabled": enabled}
+                elif request.method == "POST" and request.path == "/v1/prostate/control":
+                    request.status, request.response = self._set_prostate_control(request.body)
                 elif request.method == "POST" and request.path == "/v1/motion-mode":
                     selected = MotionMode(request.body.get("mode"))
                     self.engine.set_motion_mode(selected)
@@ -2618,6 +2641,8 @@ class VectorApp:
                         self.director_semantic_status.set(f"Prostate harmony set to {style.label}")
                         request.status = 200
                         request.response = {"ok": True, "prostate_harmony": style.label}
+                elif request.method == "POST" and request.path == "/v1/semantic/l0-shaping":
+                    request.status, request.response = self._set_l0_shaping(request.body)
                 elif request.method == "POST" and request.path == "/v1/semantic/symphony-mix":
                     label = str(request.body.get("symphony_mix", "")).strip()
                     if label not in self.SYMPHONY_MIX_PROFILE_NAMES:
@@ -2821,6 +2846,7 @@ class VectorApp:
                 "max_raise_per_request": self.REMOTE_MAX_RAISE,
             },
             "motion_mode": {"value": self.engine.mode.value, "options": [m.value for m in MotionMode]},
+            "prostate_control": self._prostate_control_state(),
             "texture": {
                 "active": self._active_director_profile("texture"),
                 "options": [{"label": label, "saved": label in self._director_texture_profiles}
@@ -2838,6 +2864,7 @@ class VectorApp:
             },
             "prostate_harmony": {"active": resolve_harmony(self.prostate_harmony_style.get()).label,
                                  "options": list(HARMONY_LABELS)},
+            "l0_shaping": self._l0_shaping_state(),
             "primary_spatial": {"value": self._primary_spatial_choice(), "four_phase_only": True,
                                 "options": [{"value": key, "label": label}
                                             for key, label in self.PRIMARY_SPATIAL_MODELS.items()]},
@@ -3753,6 +3780,120 @@ class VectorApp:
             if self._direct_input is None:
                 self._prepare_local_input(value, now)
                 self.input_pipeline.receive_generated(value, interval_ms, now)
+
+    def _prostate_control_state(self) -> dict:
+        """Prostate control mode (Classic or Mode 1-4) and the Prostate-only L0 reverse."""
+        mode = prostate_mode_from_setting(self.prostate_mode.get())
+        modes = list(MotionMode)
+        options = [{"key": "classic", "value": PROSTATE_CLASSIC, "label": "Classic"}]
+        options += [{"key": f"mode_{i}", "value": m.value, "label": f"{i} \u00b7 {m.value}"}
+                    for i, m in enumerate(modes, 1)]
+        return {
+            "mode": mode.value if mode is not None else PROSTATE_CLASSIC,
+            "key": f"mode_{modes.index(mode) + 1}" if mode is not None else "classic",
+            "reverse_l0": bool(self.prostate_reverse.get()),
+            "status": self.prostate_mode_status.get(),
+            "options": options,
+        }
+
+    @staticmethod
+    def _resolve_prostate_mode(raw):
+        """'classic', 'mode_1'..'mode_4', 1-4, a MotionMode value or 'Classic prostate' -> saved value or None."""
+        modes = list(MotionMode)
+        if isinstance(raw, int) and not isinstance(raw, bool) and 1 <= raw <= len(modes):
+            return modes[raw - 1].value
+        text = str(raw or "").strip()
+        low = text.lower().replace("-", " ").replace("_", " ")
+        if low in ("classic", "classic prostate", "prostate classic"):
+            return PROSTATE_CLASSIC
+        for i, m in enumerate(modes, 1):
+            if low in (f"mode {i}", str(i), m.value.lower().replace("-", " ").replace("_", " ")) or text == m.value:
+                return m.value
+        return None
+
+    def _set_prostate_control(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/prostate/control {"prostate_mode": ..., "reverse_l0": bool}; either field may be sent alone."""
+        body = body if isinstance(body, dict) else {}
+        mode = None
+        if "prostate_mode" in body:
+            mode = self._resolve_prostate_mode(body.get("prostate_mode"))
+            if mode is None:
+                return 400, {"ok": False, "error": "unknown prostate_mode",
+                             "modes": ["classic"] + [f"mode_{i}" for i in range(1, len(MotionMode) + 1)]}
+        reverse = None
+        if "reverse_l0" in body:
+            value = body.get("reverse_l0")
+            if isinstance(value, bool):
+                reverse = value
+            elif str(value).strip().lower() in ("reversed", "reverse", "on", "true"):
+                reverse = True
+            elif str(value).strip().lower() in ("normal", "off", "false"):
+                reverse = False
+            else:
+                return 400, {"ok": False, "error": "reverse_l0 must be true or false"}
+        if mode is None and reverse is None:
+            return 400, {"ok": False, "error": "send prostate_mode and/or reverse_l0"}
+        if mode is not None:
+            self.prostate_mode.set(mode)
+        if reverse is not None:
+            self.prostate_reverse.set(reverse)
+        self.applier.commit()
+        return 200, {"ok": True, "prostate_control": self._prostate_control_state()}
+
+    def _l0_shaping_state(self) -> dict:
+        """Current incoming L0 shaping, as reported by /v1/state and /v1/remote/state."""
+        mode = normalize_shaping_mode(self.l0_shaping_mode.get())
+        try:
+            strength = min(100, max(0, int(self.l0_shaping_strength_percent.get())))
+        except (tk.TclError, ValueError):
+            strength = 50
+        shaper = self.input_pipeline.shaper
+        return {
+            "mode": mode,
+            "key": SHAPING_KEY_BY_MODE[mode],
+            "strength_percent": strength,
+            "active": bool(shaper.active),
+            "added_delay_ms": round(shaper.nominal_lag_ms()),
+            "status": self.l0_shaping_status.get(),
+            "options": [{"key": SHAPING_KEY_BY_MODE[m], "label": m} for m in SHAPING_MODES],
+            "strength_presets": dict(SHAPING_STRENGTH_PRESETS),
+        }
+
+    def _set_l0_shaping(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/semantic/l0-shaping {"l0_shaping": key or label, "strength_percent": 0-100 | "strength": preset}.
+
+        Either field may be sent alone. Only smooths the incoming stroke signal; it can never raise
+        a level, so it needs no epoch or band check.
+        """
+        body = body if isinstance(body, dict) else {}
+        mode = None
+        if "l0_shaping" in body:
+            mode = resolve_shaping_mode(body.get("l0_shaping"))
+            if mode is None:
+                return 400, {"ok": False, "error": "unknown l0_shaping mode",
+                             "modes": [SHAPING_KEY_BY_MODE[m] for m in SHAPING_MODES]}
+        strength = None
+        if "strength" in body:
+            preset = str(body.get("strength") or "").strip().lower()
+            if preset not in SHAPING_STRENGTH_PRESETS:
+                return 400, {"ok": False, "error": "strength must be gentle, medium or strong"}
+            strength = SHAPING_STRENGTH_PRESETS[preset]
+        if "strength_percent" in body:
+            value = body.get("strength_percent")
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+                    or not 0 <= value <= 100:
+                return 400, {"ok": False, "error": "strength_percent must be a number from 0 to 100"}
+            strength = int(round(value))
+        if mode is None and strength is None:
+            return 400, {"ok": False, "error": "send l0_shaping and/or strength_percent (or strength)"}
+        if mode is not None:
+            self.l0_shaping_mode.set(mode)
+        if strength is not None:
+            self.l0_shaping_strength_percent.set(strength)
+        self.applier.commit()
+        state = self._l0_shaping_state()
+        self.director_semantic_status.set(f"L0 shaping: {state['status']}")
+        return 200, {"ok": True, "l0_shaping": state}
 
     def _apply_l0_shaping(self) -> None:
         mode = normalize_shaping_mode(self.l0_shaping_mode.get())

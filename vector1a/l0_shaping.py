@@ -23,6 +23,36 @@ VIRTUAL_INERTIA = "Virtual inertia"
 ADAPTIVE = "Adaptive (One-Euro)"
 SHAPING_MODES = (AS_WRITTEN, SOFT_REVERSALS, VIRTUAL_INERTIA, ADAPTIVE)
 
+# Stable API keys (Director / tablet / Gwendolyn) for the labels above.
+MODE_KEYS = {
+    "as_written": AS_WRITTEN,
+    "soft_reversals": SOFT_REVERSALS,
+    "virtual_inertia": VIRTUAL_INERTIA,
+    "adaptive": ADAPTIVE,
+}
+KEY_BY_MODE = {label: key for key, label in MODE_KEYS.items()}
+MODE_DESCRIPTIONS = {
+    AS_WRITTEN: "Script exactly as written: no shaping.",
+    SOFT_REVERSALS: "Rounds sharp turnarounds into smooth S-curves; adds about 12-50 ms of delay.",
+    VIRTUAL_INERTIA: "Limits speed and acceleration like a physical stroker: removes sudden spikes, "
+                     "keeps full stroke length, no delay on normal strokes.",
+    ADAPTIVE: "One-Euro filter: strongly smooths slow jitter, opens up on fast strokes (about 10 ms).",
+}
+STRENGTH_PRESETS = {"gentle": 25, "medium": 50, "strong": 85}
+
+
+def resolve_mode_name(raw) -> str | None:
+    """Accept an API key ("virtual_inertia") or a label ("Virtual inertia"), any case."""
+    text = str(raw or "").strip().lower()
+    for key, label in MODE_KEYS.items():
+        if text in (key, label.lower(), key.replace("_", " ")):
+            return label
+    if text in ("one-euro", "one euro", "one_euro", "adaptive one-euro"):
+        return ADAPTIVE
+    if text in ("off", "none", "raw"):
+        return AS_WRITTEN
+    return None
+
 # A gap this long between samples is a pause or a seek: snap instead of gliding.
 RESET_GAP_SECONDS = 0.25
 _MAX_SUBSTEP = 0.002

@@ -160,6 +160,20 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
   </section>
 
   <section class="card lockable">
+    <h2>Prostate control</h2>
+    <div class="group"><div class="name">Prostate mode</div><div class="chips wide" id="prostateMode"></div></div>
+    <div class="group"><div class="name">L0 direction (Prostate only)</div><div class="chips" id="prostateReverse"></div></div>
+    <p class="small" id="prostateStatus" style="margin:8px 0 0"></p>
+  </section>
+
+  <section class="card lockable">
+    <h2>Smoothing (incoming L0)</h2>
+    <div class="group"><div class="name">Shaping</div><div class="chips wide" id="shaping"></div></div>
+    <div class="group"><div class="name">Strength <b id="shapingPercent"></b></div><div class="chips" id="shapingStrength"></div></div>
+    <p class="small" id="shapingStatus" style="margin:8px 0 0"></p>
+  </section>
+
+  <section class="card lockable">
     <h2>Top &middot; 4-phase only</h2>
     <div class="note4">Primary Spatial and Top Focus only change a 4-phase (E1&ndash;E4) primary output. On 3-phase they have no effect.</div>
     <div class="group"><div class="name">Primary spatial</div><div class="chips wide" id="primarySpatial"></div></div>
@@ -305,6 +319,23 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     chips("symphony", captured(s.symphony_mix), (s.symphony_mix || {}).active, "/v1/semantic/symphony-mix", "symphony_mix");
     chips("harmony", simple((s.prostate_harmony || {}).options), (s.prostate_harmony || {}).active,
           "/v1/semantic/prostate-harmony", "prostate_harmony");
+    var pc = s.prostate_control || {};
+    chips("prostateMode", (pc.options || []).map(function (o) { return { value: o.key, label: o.label.replace(" -> ", " \u2192 ") }; }),
+          pc.key, "/v1/prostate/control", "prostate_mode");
+    chips("prostateReverse", [{ value: "normal", label: "Normal" }, { value: "reversed", label: "Reversed" }],
+          pc.reverse_l0 === undefined ? null : (pc.reverse_l0 ? "reversed" : "normal"), "/v1/prostate/control", "reverse_l0");
+    $("#prostateStatus").textContent = pc.status || "";
+    var sh = s.l0_shaping || {};
+    chips("shaping", (sh.options || []).map(function (o) { return { value: o.key, label: o.label }; }),
+          sh.key, "/v1/semantic/l0-shaping", "l0_shaping");
+    var presets = sh.strength_presets || {}, currentPreset = null;
+    var presetOptions = Object.keys(presets).map(function (k) {
+      if (presets[k] === sh.strength_percent) currentPreset = k;
+      return { value: k, label: k.charAt(0).toUpperCase() + k.slice(1) + " " + presets[k] + "%" };
+    });
+    chips("shapingStrength", presetOptions, currentPreset, "/v1/semantic/l0-shaping", "strength");
+    $("#shapingPercent").textContent = typeof sh.strength_percent === "number" ? sh.strength_percent + "%" : "";
+    $("#shapingStatus").textContent = sh.status || "";
     chips("motion", motionLabels((s.motion_mode || {}).options), (s.motion_mode || {}).value, "/v1/motion-mode", "mode");
     chips("primarySpatial", (s.primary_spatial || {}).options || [], (s.primary_spatial || {}).value,
           "/v1/semantic/primary-spatial", "primary_spatial");
