@@ -21,6 +21,18 @@ include:
   - breath
   - caress
   - tap_tap
+  # 2026-12-15: calibrated from the library (modulation at 10 Hz or slower, since Vector sends 50 times a
+  # second; volume swings about 0.16-0.20, like Throb). Ruin and Denial are drops: Gwendolyn plays those
+  # only when asked or when the scene calls for one, never as autonomous picks.
+  - mcb_edge
+  - clutch_spike
+  - clutch_tantalize
+  - CH_cum_tease
+  - cum
+  - mcb_orgasm_countdown
+  - corrupt_4p
+  - mcb_denial
+  - ruin
 
 exclude:
   - tranquil
@@ -52,6 +64,31 @@ param_overrides:
   volume_shift:
     shift_start: 0.05
     shift_end: 0.05
+  mcb_edge:
+    mod_amplitude: 0.18          # was 0.35 (+/-0.33 swing)
+  clutch_spike:
+    spike_freq: 8                # was 65 Hz: above what 50 sends a second can carry
+    spike_amplitude: 0.14
+    volume_level: 0.05
+  clutch_tantalize:
+    tease_freq: 6                # was 23 Hz
+    tease_amplitude: 0.14        # was 0.05
+    volume_level: 0.02
+  CH_cum_tease:
+    volume_boost: 0.18           # was 0.05
+  cum:
+    buzz_intensity: 0.08         # was 0.10
+    volume_boost: 0.12           # was 0.20 (+0.30 peak)
+  mcb_orgasm_countdown:
+    amp5: 0.10                   # each step about double the recipe's 0.05-0.09
+    amp6: 0.12
+    amp7: 0.14
+    amp8: 0.16
+    amp9: 0.18
+  corrupt_4p:
+    amplitude: 0.35              # was 0.30
+  mcb_denial:
+    volume_reduction: -0.25      # was -0.30
 
 events:
   mcb_tease:
@@ -114,3 +151,39 @@ events:
     label: Tap-tap
     description: Two crisp taps every 2 seconds, six times; to get attention or mark a point
     default_duration_seconds: 12.0
+  mcb_edge:
+    label: Edge
+    description: A fast flutter in loudness, about 9 a second, with a quicker pulse; builds in and fades out over 6 seconds
+    default_duration_seconds: 18.0
+  clutch_spike:
+    label: Spike
+    description: A sudden quick throbbing on the main output, about 8 a second, with a small lift; short and sharp
+    default_duration_seconds: 8.0
+  clutch_tantalize:
+    label: Tantalize
+    description: A quick, light teasing flutter in loudness, about 6 a second, on both outputs
+    default_duration_seconds: 10.0
+  CH_cum_tease:
+    label: Cum tease
+    description: A rising build in loudness and pulse with a fast pulse-width flicker; climbs for its whole length
+    default_duration_seconds: 15.0
+  cum:
+    label: Cum
+    description: A strong surge with a slow loudness swell, a fast pulse and the pulse width sweeping wide
+    default_duration_seconds: 15.0
+  mcb_orgasm_countdown:
+    label: Countdown
+    description: Five rising steps counting down, a short reward, then a long peak; 47 seconds
+    default_duration_seconds: 46.9
+  corrupt_4p:
+    label: Scramble
+    description: The four electrodes pulse out of step with each other; four-phase output only
+    default_duration_seconds: 30.0
+  mcb_denial:
+    label: Denial
+    description: Loudness drops well down with a slower pulse for a few seconds, then returns
+    default_duration_seconds: 8.0
+  ruin:
+    label: Ruin
+    description: The main output fades away to nothing over 10 seconds and stays off, then snaps back
+    default_duration_seconds: 30.0

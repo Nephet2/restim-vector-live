@@ -89,6 +89,7 @@ class OutputConfig:
     restim_p1_max_cycles: float = 10.0
     restim_burst_gap: bool = True
     pulse_restless: float = 0.0
+    timeline_events_enabled: bool = True
 
 
 def freeze_curves(curves):

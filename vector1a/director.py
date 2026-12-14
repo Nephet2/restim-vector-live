@@ -52,7 +52,7 @@ REMOTE_POST_PATHS = frozenset({
     "/v1/stop", "/v1/neutral", "/v1/resume", "/v1/preset", "/v1/remote/levels",
     "/v1/semantic/symphony-mix", "/v1/semantic/prostate-harmony", "/v1/motion-mode",
     "/v1/semantic/texture", "/v1/semantic/variation", "/v1/semantic/primary-spatial",
-    "/v1/semantic/l0-shaping", "/v1/prostate/control", "/v1/primary/l0-direction", "/v1/l0/sync-trim", "/v1/pulse/speed-curve", "/v1/pulse/texture", "/v1/effect",
+    "/v1/semantic/l0-shaping", "/v1/prostate/control", "/v1/primary/l0-direction", "/v1/l0/sync-trim", "/v1/pulse/speed-curve", "/v1/pulse/texture", "/v1/effect", "/v1/effect/cancel", "/v1/timeline-events",
     "/v1/semantic/top-focus", "/v1/semantic/bottom-focus",
     "/v1/spatial-gain/top", "/v1/spatial-gain/bottom",
 })
@@ -338,7 +338,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "/v1/semantic/top-focus", "/v1/semantic/bottom-focus", "/v1/semantic/tempo",
                 "/v1/semantic/symphony-mix", "/v1/semantic/prostate-harmony", "/v1/semantic/l0-shaping",
                 "/v1/spatial-gain/top", "/v1/spatial-gain/bottom", "/v1/director/level",
-                "/v1/motion-mode", "/v1/prostate/control", "/v1/primary/l0-direction", "/v1/l0/sync-trim", "/v1/pulse/speed-curve", "/v1/pulse/texture", "/v1/effect",
+                "/v1/motion-mode", "/v1/prostate/control", "/v1/primary/l0-direction", "/v1/l0/sync-trim", "/v1/pulse/speed-curve", "/v1/pulse/texture", "/v1/effect", "/v1/effect/cancel", "/v1/timeline-events",
                 "/v1/passage/sequence", "/v1/passage/sequence-preview",
                 "/v1/passage/plan", "/v1/passage/preview", "/v1/passage/hold",
                 "/v1/passage/resume", "/v1/passage/restore",

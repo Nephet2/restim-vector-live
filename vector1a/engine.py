@@ -1588,6 +1588,12 @@ class VectorEngine:
         progress = max(0.0, progress)
         return rest + (start - rest) * (0.5 + 0.5 * math.cos(math.pi * progress))
 
+    def volume_resting(self) -> bool:
+        """True while dynamic volume sits at (or is falling to) its rest floor: an effect started now
+        rides on the low rest level and is hardly felt (2026-12-15)."""
+        with self._lock:
+            return bool(self.dynamic_volume and self._state == "Running" and not self._volume_was_active)
+
     def _calculate_volume(self, at_time: float, speed_percent: float) -> float:
         if not self.dynamic_volume:
             return self._volume_response(1.0)

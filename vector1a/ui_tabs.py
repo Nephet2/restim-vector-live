@@ -245,6 +245,24 @@ def build_session_tab(app, body: ttk.Frame) -> None:
         row=5, column=0, columnspan=6, sticky="ew", pady=(6, 0)
     )
 
+    ev_row = ttk.Frame(tl)
+    ev_row.grid(row=6, column=0, columnspan=8, sticky="ew", pady=(8, 2))
+    ttk.Label(ev_row, text="Events overlay (.yml)").pack(side="left")
+    ttk.Label(ev_row, textvariable=app.timeline_events_file_display, foreground="#1f2937").pack(side="left", padx=(6, 10))
+    ttk.Button(ev_row, text="Load events…", command=app._timeline_events_browse).pack(side="left", padx=(0, 4))
+    ttk.Button(ev_row, text="Clear", command=app._timeline_events_clear).pack(side="left", padx=(0, 12))
+    ttk.Checkbutton(
+        ev_row, text="Enable timeline events", variable=app.timeline_events_enabled,
+        command=app._timeline_events_enabled_changed,
+    ).pack(side="left", padx=(0, 10))
+    ttk.Checkbutton(
+        ev_row, text="Auto-load matching .events.yml", variable=app.timeline_auto_load_events,
+        command=app._save_settings,
+    ).pack(side="left")
+    ttk.Label(tl, textvariable=app.timeline_events_status_display, foreground="#4b5563", wraplength=820, justify="left").grid(
+        row=7, column=0, columnspan=8, sticky="ew", pady=(2, 0)
+    )
+
     # Card 4: Session Auto-Start & Connected Peripherals
     startup = _card(body, "Session Auto-Start & Ready", 2, 0, columnspan=2)
     app.area_targets["Session startup"] = ("session", startup)

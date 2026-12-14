@@ -38,6 +38,7 @@ class CompositionResult:
 class OutputComposer:
     def __init__(self, engine, axis_router, event_engine, top_gain, bottom_gain, bottom_focus, band=None):
         self.passage = None
+        self.timeline = None
         self.band = band  # Gwendolyn level band (alpha95); None or off: output unchanged
         self._pulse_damping_state = None
         self._prostate_damping_state = None
@@ -493,7 +494,12 @@ class OutputComposer:
             if not howl_pulse:
                 primary_pulse_frequency = speed_to_p0(primary_pulse_frequency, config.restim_p0_max_hz)
         event_set_pulse_rate = False
-        if config.director_events_enabled:
+        timeline_events_active = (
+            config.timeline_events_enabled
+            and self.timeline is not None
+            and self.event_engine.step_count > 0
+        )
+        if config.director_events_enabled or timeline_events_active:
             # Event pulse rates are in Hz: read them against ReStim's P0 limit max.
             self.event_engine.set_pulse_frequency_max(clamp_p0_max(config.restim_p0_max_hz))
             if config.event_volume_headroom_auto:
@@ -503,7 +509,7 @@ class OutputComposer:
                     primary_volume = scale_volume_for_event_headroom(primary_volume, headroom)
                     bottom_volume = scale_volume_for_event_headroom(bottom_volume, headroom)
             event_base = authored_overrides or {}
-            event_values = self.event_engine.apply_triggers(sample.due_at, {
+            event_values = {
                 "volume": event_base.get("V0", primary_volume),
                 "volume-prostate": bottom_volume,
                 "frequency": event_base.get("C0", primary_frequency),
@@ -516,7 +522,13 @@ class OutputComposer:
                 "e3": event_base.get("E3", electrodes[2]),
                 "e4": event_base.get("E4", electrodes[3]),
                 "sensor_suppression": event_base.get("S1", 0.0),
-            })
+            }
+            if timeline_events_active:
+                pos_s = self.timeline.position_seconds()
+                media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
+                event_values = self.event_engine.apply(media_ms, event_values)
+            if config.director_events_enabled:
+                event_values = self.event_engine.apply_triggers(sample.due_at, event_values)
             event_set_pulse_rate = abs(event_values["pulse_frequency"]
                                        - event_base.get("P0", primary_pulse_frequency)) > 1e-9
             primary_volume = event_values["volume"]

@@ -62,6 +62,22 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
   .grid { column-width: 300px; column-gap: var(--gap); }
   .grid > .card { break-inside: avoid; -webkit-column-break-inside: avoid; display: block; width: 100%;
     margin: 0 0 var(--gap); }
+  .card.events-card { margin: 0 0 var(--gap); }
+  .events-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 12px; }
+  .events-bar .meta { flex: 1; min-width: 180px; }
+  .events-bar .meta b { display: block; font-size: 14px; color: var(--text); }
+  .events-bar .meta span { font-size: 13px; color: var(--muted); }
+  .events-bar .meta .live { color: var(--ok); font-weight: 600; }
+  .events-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .events-head h2 { margin: 0; }
+  .events-head .cancel-btn { min-height: 36px; padding: 0 12px; font-size: 13px; }
+  .chips.events-grid { grid-template-columns: repeat(auto-fill, minmax(146px, 1fr)); gap: 8px; }
+  .chips.events-grid button { min-height: 52px; padding: 8px 10px; font-size: 14px; }
+  #libraryDrawer { margin-top: 10px; border-top: 1px solid rgba(127,127,127,.25); padding-top: 8px; }
+  #libraryDrawer > summary { cursor: pointer; font-weight: 600; padding: 8px 0; min-height: 32px; }
+  #libraryDrawer .lib-group { margin-top: 8px; }
+  #libraryDrawer .lib-group .name { margin-bottom: 6px; }
   /* Status lines keep a steady height so a mode change never shifts cards between columns. */
   #prostateStatus, #shapingStatus { min-height: 2.7em; }
   .warnText { color: var(--warn); }
@@ -122,6 +138,35 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
 
 <button id="stop" type="button">STOP ALL</button>
 
+<section class="card lockable events-card">
+  <div class="events-head">
+    <h2>Events &amp; Effects</h2>
+    <button id="cancelEventsBtn" class="cancel-btn" type="button">Cancel active</button>
+  </div>
+  <div class="events-bar">
+    <div class="meta">
+      <b id="tlEventsFile">Timeline .events.yml: none loaded</b>
+      <span id="tlEventsDetail">Load a matching .events.yml in Vector to overlay scripted events on the media clock.</span>
+    </div>
+    <div class="chips" id="tlEventsToggle" style="min-width:168px"></div>
+  </div>
+  <div class="group">
+    <div class="name">Quick effects <b id="activeEffectsVal"></b></div>
+    <div class="chips events-grid" id="effects"></div>
+  </div>
+  <div class="group" id="customEventsGroup">
+    <div class="name">Custom events</div>
+    <div class="chips events-grid" id="customEvents"></div>
+  </div>
+  <details id="libraryDrawer">
+    <summary>More library events&hellip; <span class="small" id="libraryCount"></span></summary>
+    <p class="small" style="margin:4px 0 0">The rest of Vector's event library, at the recipes' own strengths
+      (not the gentler curated ones). Manual only: Gwendolyn and the Director never pick these.</p>
+    <div id="libraryGroups"></div>
+  </details>
+  <p class="small" id="effectsNote" style="margin:8px 0 0">Played on top of what is running. Highlighted = active now.</p>
+</section>
+
 <div class="grid">
   <section class="card lockable">
     <h2>Output</h2>
@@ -173,12 +218,6 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="group" style="margin-top:14px"><div class="name">Duty cycle</div><div class="chips" id="dutyCycle"></div></div>
     <div class="group"><div class="name">Restless <b id="restlessVal"></b></div><div class="chips wide" id="restless"></div></div>
     <p class="small" style="margin:6px 0 0">Duty cycle keeps the pulse's shape as its speed changes. Restless makes the pulse less even.</p>
-  </section>
-
-  <section class="card lockable">
-    <h2>Effects</h2>
-    <div class="chips wide" id="effects"></div>
-    <p class="small" id="effectsNote" style="margin:8px 0 0">Heartbeat 40 s &middot; Breath 60 s &middot; Caress 40 s &middot; Tap-tap 12 s &middot; Shiver 10 s. Played as events on top of what is running.</p>
   </section>
 
   <section class="card lockable">
@@ -363,28 +402,104 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
                        { value: "medium", label: "Medium" }, { value: "high", label: "High" }],
           tx.restless_label === undefined ? null : tx.restless_label, "/v1/pulse/texture", "restless");
     $("#restlessVal").textContent = typeof tx.restless === "number" && tx.restless_label === "custom" ? tx.restless + "%" : "";
-    var fx = s.effects || {};
-    var fxBox = $("#effects"), fxSig = JSON.stringify(fx.options || []);
-    if (fxBox.dataset.sig !== fxSig) {
-      fxBox.textContent = "";
-      (fx.options || []).forEach(function (o) {
-        var b = document.createElement("button");
-        b.type = "button"; b.textContent = o.label; b.dataset.effect = o.effect;
-        b.addEventListener("click", function () {
-          api("POST", "/v1/effect", { effect: o.effect }).then(function (j) {
-            toast(j && j.accepted ? o.label + " started" : ((j && j.error) || o.label + " didn't start"));
-            poll();
-          }, function () { toast(o.label + " didn't start"); poll(); });
-        });
-        fxBox.appendChild(b);
-      });
-      fxBox.dataset.sig = fxSig;
+    var tlEv = s.timeline_events || {};
+    var tlFile = $("#tlEventsFile"), tlDet = $("#tlEventsDetail");
+    if (tlEv.loaded) {
+      tlFile.textContent = "Timeline events: " + (tlEv.file || "loaded") + " (" + (tlEv.event_count || 0) + " events)";
+      var activeTl = tlEv.active || [];
+      if (!tlEv.enabled) {
+        tlDet.textContent = "Overlay paused (Off)";
+        tlDet.className = "warnText";
+      } else if (activeTl.length) {
+        tlDet.textContent = "Active now: " + activeTl.join(", ");
+        tlDet.className = "live";
+      } else {
+        tlDet.textContent = "Armed — waiting for next scheduled event on media clock";
+        tlDet.className = "";
+      }
+    } else {
+      tlFile.textContent = "Timeline .events.yml: none loaded";
+      tlDet.textContent = "Load or auto-load a .events.yml in Vector to overlay scripted events.";
+      tlDet.className = "";
     }
-    Array.prototype.forEach.call(fxBox.children, function (b) { b.disabled = fx.enabled === false; });
+    chips("tlEventsToggle", [{ value: "off", label: "Off" }, { value: "on", label: "On" }],
+          tlEv.enabled === undefined ? null : (tlEv.enabled ? "on" : "off"),
+          "/v1/timeline-events", "enabled");
+
+    var fx = s.effects || {};
+    var activeFx = fx.active || [];
+    var fxLabels = {};
+    (fx.options || []).concat(fx.events || []).forEach(function (o) { fxLabels[o.effect] = o.label; });
+    (fx.library_groups || []).forEach(function (g) {
+      (g.items || []).forEach(function (o) { fxLabels[o.effect] = o.label; });
+    });
+    var heldFx = fx.held || [];
+    var fxName = function (id) { return fxLabels[id] || id; };
+    $("#activeEffectsVal").textContent = [
+      activeFx.length ? ("Active: " + activeFx.map(fxName).join(", ")) : "",
+      heldFx.length ? ("Waiting for the script to move: " + heldFx.map(fxName).join(", ")) : ""
+    ].filter(Boolean).join(" \u00b7 ");
+    function renderEffectButtons(box, list) {
+      var sig = JSON.stringify(list || []);
+      if (box.dataset.sig !== sig) {
+        box.textContent = "";
+        (list || []).forEach(function (o) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.textContent = o.label + (o.default_seconds ? (" · " + Math.round(o.default_seconds) + "s") : "");
+          b.dataset.effect = o.effect;
+          b.addEventListener("click", function () {
+            api("POST", "/v1/effect", { effect: o.effect }).then(function (j) {
+              toast(j && j.held ? o.label + " waits for the script to move (rest period)"
+                    : j && j.accepted ? o.label + " started" : ((j && j.error) || o.label + " didn't start"));
+              poll();
+            }, function () { toast(o.label + " didn't start"); poll(); });
+          });
+          box.appendChild(b);
+        });
+        box.dataset.sig = sig;
+      }
+      Array.prototype.forEach.call(box.children, function (b) {
+        b.disabled = fx.enabled === false;
+        b.classList.toggle("on", activeFx.indexOf(b.dataset.effect) !== -1);
+      });
+    }
+    renderEffectButtons($("#effects"), fx.options || []);
+    var customList = fx.events || [];
+    $("#customEventsGroup").style.display = customList.length ? "" : "none";
+    renderEffectButtons($("#customEvents"), customList);
+    var libGroups = fx.library_groups || [];
+    var libBox = $("#libraryGroups");
+    var libSig = JSON.stringify(libGroups.map(function (g) { return [g.group, (g.items || []).length]; }));
+    if (libBox.dataset.sig !== libSig) {
+      libBox.textContent = "";
+      libGroups.forEach(function (g) {
+        var wrap = document.createElement("div");
+        wrap.className = "group lib-group";
+        var head = document.createElement("div");
+        head.className = "name";
+        head.textContent = g.group;
+        var box = document.createElement("div");
+        box.className = "chips events-grid";
+        wrap.appendChild(head);
+        wrap.appendChild(box);
+        libBox.appendChild(wrap);
+      });
+      libBox.dataset.sig = libSig;
+    }
+    var libTotal = 0;
+    libGroups.forEach(function (g, i) {
+      libTotal += (g.items || []).length;
+      var box = libBox.children[i] && libBox.children[i].querySelector(".events-grid");
+      if (box) renderEffectButtons(box, g.items || []);
+    });
+    $("#libraryDrawer").style.display = libTotal ? "" : "none";
+    $("#libraryCount").textContent = libTotal ? "(" + libTotal + ")" : "";
+    $("#cancelEventsBtn").disabled = fx.enabled === false || !(activeFx.length || heldFx.length);
     var fxNote = $("#effectsNote");
     if (!fxNote.dataset.text) fxNote.dataset.text = fxNote.textContent;
     fxNote.classList.toggle("warnText", fx.enabled === false);
-    fxNote.textContent = fx.enabled === false ? "Turn on Director events in Vector to play effects."
+    fxNote.textContent = fx.enabled === false ? "Turn on Director events in Vector to trigger live effects & events."
                                               : fxNote.dataset.text;
     $("#speedCurveVal").textContent = typeof sc.p0_max_hz === "number" ? "ReStim P0 max " + Math.round(sc.p0_max_hz) + " Hz" : "";
     var pc = s.prostate_control || {};
@@ -436,6 +551,10 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
   $("#stop").addEventListener("click", function () {
     api("POST", "/v1/stop", {}).then(function () { toast("Stopped"); poll(); },
       function () { toast("STOP did not reach Vector — use the PC"); });
+  });
+  $("#cancelEventsBtn").addEventListener("click", function () {
+    api("POST", "/v1/effect/cancel", {}).then(function () { toast("Active events cancelled"); poll(); },
+      function () { toast("Could not cancel events"); poll(); });
   });
   $$("[data-post]").forEach(function (b) {
     b.addEventListener("click", function () { post(b.dataset.post); });

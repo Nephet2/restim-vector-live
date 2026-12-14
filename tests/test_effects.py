@@ -86,7 +86,7 @@ def test_tablet_may_play_effects_and_page_has_card():
     assert g.authorize(address="192.168.1.50", method="POST", path="/v1/effect",
                        pin="4821", now=1) is None
     from vector1a.remote_page import REMOTE_PAGE_HTML as html
-    assert 'id="effects"' in html and "<h2>Effects</h2>" in html
+    assert 'id="effects"' in html and "<h2>Events &amp; Effects</h2>" in html
 
 
 class EffectApiTests(unittest.TestCase):
@@ -124,6 +124,28 @@ class EffectApiTests(unittest.TestCase):
         caps = self.call("GET", "/v1/capabilities")[1]
         self.assertEqual(caps["commands"]["effects"]["endpoint"], "/v1/effect")
 
+    def test_library_events_play_only_through_effect(self):
+        """2026-12-15: the tablet drawer plays library recipes via /v1/effect; /v1/event/trigger stays curated."""
+        self.app.director_events_enabled.set(True)
+        fx = self.call("GET", "/v1/remote/state")[1]["effects"]
+        names = [item["effect"] for g in fx["library_groups"] for item in g["items"]]
+        self.assertIn("mcb_obey", names)
+        self.assertIn("CH_edge", names)
+        for name in ("mcb_obey", "CH_edge", "slow-stroke", "ch_edge"):
+            status, body = self.call("POST", "/v1/effect", {"effect": name})
+            self.assertEqual(status, 202, (name, body))
+        self.assertEqual(body["event"], "CH_edge")
+        status, body = self.call("POST", "/v1/effect", {"effect": "mcb_extract"})
+        self.assertEqual((status, body["duration_seconds"]), (202, 60.0))
+        self.assertEqual(self.call("POST", "/v1/effect", {"effect": "mcb_obey", "duration_seconds": 90})[0], 400)
+        self.assertEqual(self.call("POST", "/v1/effect", {"effect": "test_slaps"})[0], 400)
+        self.assertEqual(self.call("POST", "/v1/effect", {"effect": "CH_normal"})[0], 400)
+        self.assertEqual(self.call("POST", "/v1/event/trigger", {"event": "mcb_obey"})[0], 400)
+        caps = self.call("GET", "/v1/capabilities")[1]
+        self.assertNotIn("mcb_obey", [e["id"] for e in caps["custom_events"]["available"]])
+        self.app.director_events_enabled.set(False)
+        self.assertEqual(self.call("POST", "/v1/effect", {"effect": "mcb_obey"})[0], 409)
+
     def test_heartbeat_bpm_and_errors(self):
         self.app.director_events_enabled.set(True)
         with patch.object(self.app.event_engine, "schedule_trigger", return_value=True) as sched:
@@ -137,3 +159,106 @@ class EffectApiTests(unittest.TestCase):
             self.assertEqual(self.call("POST", "/v1/effect", bad)[0], 400, bad)
         self.app.director_events_enabled.set(False)
         self.assertEqual(self.call("POST", "/v1/effect", {"effect": "breath"})[0], 409)
+
+
+class EffectRestHoldTests(EffectApiTests):
+    """2026-12-15: an effect asked for in a rest period waits for the script to move (or is declined)."""
+
+    def rest(self, resting=True, starts_in=None, locked=False):
+        self.guards.enter_context(patch.object(self.app.engine, "volume_resting", return_value=resting))
+        self.guards.enter_context(patch.object(self.app.timeline, "seconds_until_active", return_value=starts_in))
+        self.guards.enter_context(patch.object(self.app.timeline, "position_seconds",
+                                               return_value=12.0 if locked else None))
+
+    def test_held_until_motion_then_starts(self):
+        self.app.director_events_enabled.set(True)
+        with patch.object(self.app.engine, "volume_resting", return_value=True), \
+             patch.object(self.app.timeline, "seconds_until_active", return_value=3.5), \
+             patch.object(self.app.timeline, "position_seconds", return_value=12.0):
+            status, body = self.call("POST", "/v1/event/trigger", {"event": "mcb_edge"})
+            self.assertEqual(status, 202, body)
+            self.assertTrue(body["held"])
+            self.assertEqual(body["starts_in_seconds"], 3.5)
+            self.assertEqual(self.app._effects_state()["held"], ["mcb_edge"])
+            self.app._release_held_effects()                      # still resting: keeps waiting
+            self.assertEqual(self.app.event_engine.active_trigger_names(__import__("time").monotonic()), [])
+        with patch.object(self.app.engine, "volume_resting", return_value=False):
+            self.app._release_held_effects()
+        self.assertEqual(self.app._effects_state()["held"], [])
+        self.assertEqual(self.app._director_event_history[-1]["event"], "mcb_edge")
+        self.assertFalse(self.app._director_event_history[-1].get("dropped"))
+
+    def test_declined_when_locked_script_stays_resting(self):
+        self.app.director_events_enabled.set(True)
+        self.rest(resting=True, starts_in=None, locked=True)
+        status, body = self.call("POST", "/v1/effect", {"effect": "breath"})
+        self.assertEqual(status, 409)
+        self.assertTrue(body["resting"])
+        self.assertIn("rest period", body["error"])
+        self.assertEqual(self.app._held_effects, [])
+
+    def test_unlocked_hold_gives_up_after_the_wait(self):
+        self.app.director_events_enabled.set(True)
+        self.rest(resting=True, starts_in=None, locked=False)
+        status, body = self.call("POST", "/v1/effect", {"effect": "heartbeat"})
+        self.assertEqual((status, body["held"], body["starts_in_seconds"]), (202, True, None))
+        self.app._held_effects[0]["deadline"] = 0.0
+        self.app._release_held_effects()
+        self.assertEqual(self.app._held_effects, [])
+        self.assertEqual(self.app._director_event_history[-1]["dropped"], "still resting")
+        recent = self.call("GET", "/v1/capabilities")[1]
+        self.assertIsNotNone(recent)
+
+    def test_play_anyway_cancel_and_moving(self):
+        self.app.director_events_enabled.set(True)
+        self.rest(resting=True, starts_in=2.0, locked=True)
+        status, body = self.call("POST", "/v1/effect", {"effect": "shiver", "when_resting": "play"})
+        self.assertEqual(status, 202)
+        self.assertNotIn("held", body)
+        self.call("POST", "/v1/effect", {"effect": "caress"})
+        self.call("POST", "/v1/effect", {"effect": "caress"})       # asking twice holds it once
+        self.assertEqual(len(self.app._held_effects), 1)
+        self.call("POST", "/v1/effect/cancel")
+        self.assertEqual(self.app._held_effects, [])
+
+    def test_not_resting_plays_at_once(self):
+        self.app.director_events_enabled.set(True)
+        self.rest(resting=False)
+        status, body = self.call("POST", "/v1/event/trigger", {"event": "clutch_spike"})
+        self.assertEqual(status, 202)
+        self.assertNotIn("held", body)
+
+
+def test_seconds_until_active_reads_the_locked_script(tmp_path):
+    import json
+    from vector1a.timeline import FunscriptTimeline
+    actions = [{"at": 0, "pos": 50}, {"at": 6000, "pos": 50}]          # 6 s of stillness, then strokes
+    actions += [{"at": 6000 + i * 400, "pos": 10 if i % 2 else 90} for i in range(1, 40)]
+    path = tmp_path / "r.funscript"
+    path.write_text(json.dumps({"actions": actions}))
+    clock = [100.0]
+    t = FunscriptTimeline(clock=lambda: clock[0])
+    t.load(str(path))
+    assert t.seconds_until_active(10.0) is None                      # no lock yet
+    t.set_clock_mode(FunscriptTimeline.CLOCK_MANUAL)
+    t.manual_seek(1.0)
+    wait = t.seconds_until_active(10.0)
+    assert wait is not None and 3.5 <= wait <= 5.0
+    assert t.seconds_until_active(2.0) is None                       # nothing within 2 s
+    t.manual_seek(8.0)
+    assert t.seconds_until_active(10.0) == 0.0
+
+
+def test_engine_volume_resting_needs_running_and_rest_gate():
+    from vector1a.engine import VectorEngine
+    eng = VectorEngine.__new__(VectorEngine)
+    import threading
+    eng._lock = threading.RLock()
+    eng.dynamic_volume, eng._state, eng._volume_was_active = True, "Running", False
+    assert eng.volume_resting() is True
+    eng._volume_was_active = True
+    assert eng.volume_resting() is False
+    eng._volume_was_active, eng._state = False, "Stopped"
+    assert eng.volume_resting() is False
+    eng._state, eng.dynamic_volume = "Running", False
+    assert eng.volume_resting() is False

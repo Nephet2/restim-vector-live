@@ -4,6 +4,7 @@ import tkinter as tk
 import time
 import queue
 import math
+import os
 import socket
 import threading
 from collections import deque
@@ -76,6 +77,7 @@ from .motorbunny_control import (
 )
 from .generated_motion import GeneratedMotionSource, MotionPlan, PATTERNS
 from .timeline import FunscriptTimeline
+from .media_clock import find_matching_events_file
 from .direct_player import DEOVR, DirectPlayerInput, HERESPHERE, MFP
 from .passage import PassageController, PassagePlan
 from .passage_ui import add_passage_controls
@@ -190,6 +192,7 @@ class VectorApp:
     }
     DIRECTOR_EVENT_MIN_SECONDS = 2.0
     DIRECTOR_EVENT_MAX_SECONDS = 60.0  # 2026-12-05: the user asked for events up to 60 s (was 30 s)
+    EFFECT_HOLD_SECONDS = 10.0  # 2026-12-15: an effect asked for in a rest period waits this long for movement
     # 2026-12-06: about double the alpha77 strengths (the user could barely feel them); still below the
     # raw recipes. Base volume 80% + band 15% + Throb 0.20 can briefly touch 100%, where Vector caps it.
     DIRECTOR_EVENT_PARAM_OVERRIDES = {
@@ -331,6 +334,7 @@ class VectorApp:
         "direct_mpc_host", "direct_mpc_port", "direct_here_host", "direct_here_port",
         "direct_deovr_host", "direct_deovr_port",
         "timeline_script_libraries", "timeline_auto_load_script", "timeline_clock_source", "timeline_interpolation",
+        "timeline_events_enabled", "timeline_auto_load_events",
         "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent", "l0_sync_trim_ms",
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
@@ -726,6 +730,7 @@ class VectorApp:
         except EventError as exc:
             self._record_connection_event("DIRECTOR", f"Event allowlist YAML fallback: {exc}")
         self._director_event_history: deque[dict] = deque(maxlen=12)
+        self._held_effects: list[dict] = []
         self._send_capture_log: SendCaptureLog | None = None
         self.send_capture_enabled = tk.BooleanVar(value=False)
         self.send_capture_status = tk.StringVar(value="Capture off")
@@ -807,6 +812,11 @@ class VectorApp:
         self.timeline_mpc_port = tk.IntVar(value=13579)
         self.timeline_script_libraries = tk.StringVar(value="")
         self.timeline_auto_load_script = tk.BooleanVar(value=True)
+        self.timeline_events_enabled = tk.BooleanVar(value=True)
+        self.timeline_auto_load_events = tk.BooleanVar(value=True)
+        self.timeline_events_file_display = tk.StringVar(value="None loaded")
+        self.timeline_events_status_display = tk.StringVar(value="Events: no file loaded")
+        self._last_auto_events_media: str | None = None
         self._four_phase_last_l0 = 0.5
         self._four_phase_direction = 1
         self._outgoing_volume_lock = threading.Lock()
@@ -851,6 +861,7 @@ class VectorApp:
             self._top_spatial_gain, self._bottom_spatial_gain, self._bottom_focus_transition,
             band=self.gwendolyn_band)
         self.output_composer.passage = self.passage
+        self.output_composer.timeline = self.timeline
         self.director_top_focus.trace_add("write", self._on_top_focus_changed)
         self.director_bottom_focus.trace_add("write", self._on_bottom_focus_changed)
         self._build()
@@ -2301,6 +2312,11 @@ class VectorApp:
         })
         return snapshot
 
+    def _held_state(self, now: float) -> list:
+        return [{"event": h["event"], "waited_seconds": round(now - h["held_at"], 1),
+                 "gives_up_in_seconds": round(max(0.0, h["deadline"] - now), 1)}
+                for h in getattr(self, "_held_effects", [])]
+
     def _director_event_state(self) -> dict:
         now = time.monotonic()
         active = self.event_engine.active_trigger_names(now)
@@ -2311,12 +2327,15 @@ class VectorApp:
                 "event": entry["event"],
                 "duration_seconds": entry["duration_seconds"],
                 "age_seconds": round(age, 3),
-                "active": entry["event"] in active and age < float(entry["duration_seconds"]),
+                "active": (entry["event"] in active and age < float(entry["duration_seconds"])
+                           and not entry.get("dropped")),
+                **({"dropped": entry["dropped"]} if entry.get("dropped") else {}),
             })
         return {
             "enabled": bool(self.director_events_enabled.get()),
             "active": active,
             "pending_count": self.event_engine.pending_trigger_count,
+            "held": self._held_state(now),
             "recent": recent[:6],
         }
 
@@ -2451,22 +2470,125 @@ class VectorApp:
 
     EFFECTS = ("heartbeat", "breath", "caress", "tap_tap", "shiver")
     HEARTBEAT_BPM_RANGE = (40.0, 120.0)
+    # 2026-12-15: the rest of event_definitions.yml, for the tablet's "More library events" drawer only. The
+    # curated DIRECTOR_EVENT_CATALOG (Director, Gwendolyn, /v1/event/trigger) is unchanged. Library recipes
+    # play at their own strengths (no curated overrides), capped to the Director 2-60 s window.
+    LIBRARY_EVENT_EXCLUDED = frozenset({"test_slaps"})
+    LIBRARY_EVENT_GROUPS = ("MCB", "Clutch", "CH", "4-Phase / Extract", "Classic")
+
+    @staticmethod
+    def _library_event_group(name: str) -> tuple[str, str]:
+        """(family, button label) for a library recipe name."""
+        def human(text: str) -> str:
+            text = text.replace("_", " ").replace("-", " ").strip()
+            return text[:1].upper() + text[1:]
+        if name.startswith("mcb_extract") or name == "corrupt_4p":
+            label = name[4:] if name.startswith("mcb_") else name
+            return "4-Phase / Extract", human(label.replace("4p", "4-phase"))
+        for prefix, family in (("mcb_", "MCB"), ("clutch_", "Clutch"), ("CH_", "CH")):
+            if name.startswith(prefix):
+                return family, human(name[len(prefix):])
+        return "Classic", human(name)
+
+    def _library_events_catalog(self) -> dict:
+        """{name: (family, label, default_seconds)} for every playable recipe outside the curated sets."""
+        definitions = self.event_engine.definitions
+        if not definitions:
+            try:
+                self.event_engine.reload_definitions()
+            except EventError:
+                return {}
+            definitions = self.event_engine.definitions
+        curated = set(self.EFFECTS) | set(self.DIRECTOR_EVENT_CATALOG)
+        low, high = self.DIRECTOR_EVENT_MIN_SECONDS, self.DIRECTOR_EVENT_MAX_SECONDS
+        out = {}
+        for name, definition in definitions.items():
+            if name in curated or name in self.LIBRARY_EVENT_EXCLUDED or not isinstance(definition, dict):
+                continue
+            steps = definition.get("steps")
+            if not isinstance(steps, list) or not steps:   # placeholders such as CH_normal
+                continue
+            try:
+                seconds = float((definition.get("default_params") or {}).get("duration_ms", 15000)) / 1000.0
+            except (TypeError, ValueError):
+                seconds = 15.0
+            family, label = self._library_event_group(name)
+            out[name] = (family, label, round(min(high, max(low, seconds)), 1))
+        return out
+
+    def _library_groups_state(self) -> list:
+        catalog = self._library_events_catalog()
+        groups = []
+        for family in self.LIBRARY_EVENT_GROUPS:
+            items = [{"effect": name, "label": label, "default_seconds": seconds}
+                     for name, (fam, label, seconds) in catalog.items() if fam == family]
+            if items:
+                groups.append({"group": family, "items": sorted(items, key=lambda item: item["label"].lower())})
+        return groups
 
     def _effects_state(self) -> dict:
         catalog = self.DIRECTOR_EVENT_CATALOG
-        return {"enabled": bool(self.director_events_enabled.get()),
-                "options": [{"effect": name, "label": catalog[name][0],
-                             "default_seconds": catalog[name][2]}
-                            for name in self.EFFECTS if name in catalog],
-                "heartbeat_bpm_range": list(self.HEARTBEAT_BPM_RANGE)}
+        effect_set = set(self.EFFECTS)
+        return {
+            "enabled": bool(self.director_events_enabled.get()),
+            "options": [
+                {"effect": name, "label": catalog[name][0], "default_seconds": catalog[name][2]}
+                for name in self.EFFECTS if name in catalog
+            ],
+            "events": [
+                {"effect": name, "label": details[0], "default_seconds": details[2]}
+                for name, details in catalog.items() if name not in effect_set
+            ],
+            "active": self.event_engine.active_trigger_names(time.monotonic()),
+            "held": [h["event"] for h in getattr(self, "_held_effects", [])],
+            "heartbeat_bpm_range": list(self.HEARTBEAT_BPM_RANGE),
+            "library_groups": self._library_groups_state(),
+        }
+
+    def _timeline_events_state(self) -> dict:
+        pos_s = self.timeline.position_seconds()
+        media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
+        source = self.event_engine.loaded.source_path or ""
+        return {
+            "enabled": bool(self.timeline_events_enabled.get()),
+            "loaded": bool(source),
+            "file": os.path.basename(source) if source else "",
+            "event_count": self.event_engine.event_count,
+            "step_count": self.event_engine.step_count,
+            "active": self.event_engine.active_event_names(media_ms),
+        }
+
+    def _set_timeline_events(self, body: dict) -> tuple[int, dict]:
+        body = body if isinstance(body, dict) else {}
+        raw = body.get("enabled")
+        if isinstance(raw, bool):
+            val = raw
+        elif isinstance(raw, str) and raw.strip().lower() in ("on", "true", "1", "off", "false", "0"):
+            val = raw.strip().lower() in ("on", "true", "1")
+        else:
+            return 400, {"ok": False, "error": "enabled must be a boolean or on/off"}
+        self.timeline_events_enabled.set(val)
+        self._refresh_output_config()
+        self._save_settings()
+        return 200, {"ok": True, "timeline_events": self._timeline_events_state()}
 
     def _play_effect(self, body: dict) -> tuple[int, dict]:
         """POST /v1/effect {"effect": name, "duration_seconds": n (optional), "bpm": n (heartbeat)}."""
         body = body if isinstance(body, dict) else {}
-        effect = str(body.get("effect", "")).strip().lower().replace("-", "_")
-        if effect not in self.EFFECTS:
-            return 400, {"ok": False, "error": "effect must be one of " + ", ".join(self.EFFECTS)}
+        raw = str(body.get("effect", "")).strip()
+        effect = raw.lower().replace("-", "_")
+        library = self._library_events_catalog()
+        if effect not in self.EFFECTS and effect not in self.DIRECTOR_EVENT_CATALOG:
+            if raw in library:            # library names keep their own case and dashes (CH_edge, slow-stroke)
+                effect = raw
+            else:
+                effect = next((name for name in library if name.lower() == raw.lower()), "")
+            if not effect:
+                return 400, {"ok": False, "error": "effect must be one of " + ", ".join(self.EFFECTS)
+                             + " or a library event"}
         request = {"event": effect}
+        if body.get("when_resting") == "play":
+            request["when_resting"] = "play"
         if "duration_seconds" in body:
             request["duration_seconds"] = body["duration_seconds"]
         extra = {}
@@ -2481,15 +2603,24 @@ class VectorApp:
                 return 400, {"ok": False, "error": "bpm must be a number"}
             low, high = self.HEARTBEAT_BPM_RANGE
             extra["beat_hz"] = min(high, max(low, bpm)) / 60.0
-        return self._trigger_director_event(request, extra_params=extra)
+        return self._trigger_director_event(request, extra_params=extra,
+                                            library=effect if effect in library else None)
 
-    def _trigger_director_event(self, body: dict, extra_params: dict | None = None) -> tuple[int, dict]:
+    def _trigger_director_event(self, body: dict, extra_params: dict | None = None,
+                                library: str | None = None) -> tuple[int, dict]:
+        """Curated events only, unless _play_effect names one library recipe (the tablet's drawer)."""
         if not self.director_events_enabled.get():
             return 409, {"ok": False, "error": "Director custom events are disabled in Vector"}
         event_id = str(body.get("event", "")).strip()
-        if event_id not in self.DIRECTOR_EVENT_CATALOG:
+        if event_id in self.DIRECTOR_EVENT_CATALOG:
+            default_duration = self.DIRECTOR_EVENT_CATALOG[event_id][2]
+        elif library is not None and event_id == library:
+            entry = self._library_events_catalog().get(event_id)
+            if entry is None:
+                return 400, {"ok": False, "error": "event is not in the library"}
+            default_duration = entry[2]
+        else:
             return 400, {"ok": False, "error": "event is not in the curated catalogue"}
-        default_duration = self.DIRECTOR_EVENT_CATALOG[event_id][2]
         try:
             duration = float(body.get("duration_seconds", default_duration))
         except (TypeError, ValueError):
@@ -2504,12 +2635,60 @@ class VectorApp:
         params = dict(self.DIRECTOR_EVENT_PARAM_OVERRIDES.get(event_id, {}))
         params.update(extra_params or {})
         params["duration_ms"] = int(round(duration * 1000.0))
+        if body.get("when_resting") != "play" and self._effect_resting():
+            # 2026-12-15: during a rest period the volume sits at its rest floor and an effect is
+            # hardly felt.  Hold it for the script's next movement, or decline if the locked
+            # timeline shows none coming soon.
+            starts_in = self.timeline.seconds_until_active(self.EFFECT_HOLD_SECONDS)
+            if starts_in is None and self.timeline.position_seconds() is not None:
+                return 409, {"ok": False, "resting": True, "event": event_id,
+                             "error": (f"rest period: the script stays resting for at least "
+                                       f"{self.EFFECT_HOLD_SECONDS:g} s, so the effect would hardly be felt")}
+            self._held_effects = [h for h in getattr(self, "_held_effects", []) if h["event"] != event_id]
+            self._held_effects.append({"event": event_id, "params": params, "duration_seconds": round(duration, 3),
+                                       "held_at": now, "deadline": now + self.EFFECT_HOLD_SECONDS})
+            return 202, {"ok": True, "accepted": True, "held": True, "event": event_id,
+                         "duration_seconds": round(duration, 3), "reason": "rest period",
+                         "starts_in_seconds": starts_in, "max_wait_seconds": self.EFFECT_HOLD_SECONDS}
+        return self._start_director_event(event_id, params, duration, now)
+
+    def _start_director_event(self, event_id: str, params: dict, duration: float, now: float) -> tuple[int, dict]:
         if not self.event_engine.schedule_trigger(event_id, params, now):
             return 500, {"ok": False, "error": "event recipe could not be expanded"}
         entry = {"event": event_id, "started_at": now,
                  "duration_seconds": round(duration, 3)}
         self._director_event_history.append(entry)
         return 202, {"ok": True, "accepted": True, **entry}
+
+    def _release_held_effects(self) -> None:
+        """Start a held effect once the script moves again; drop it after EFFECT_HOLD_SECONDS."""
+        if not getattr(self, "_held_effects", None):
+            return
+        now = time.monotonic()
+        if not self.director_events_enabled.get():
+            self._held_effects = []
+            return
+        resting = self._effect_resting()
+        keep = []
+        for held in self._held_effects:
+            if not resting:
+                self._start_director_event(held["event"], held["params"], held["duration_seconds"], now)
+            elif now >= held["deadline"]:
+                self._director_event_history.append({
+                    "event": held["event"], "started_at": held["held_at"],
+                    "duration_seconds": held["duration_seconds"], "dropped": "still resting"})
+            else:
+                keep.append(held)
+        self._held_effects = keep
+
+    def _effect_resting(self) -> bool:
+        engine = getattr(self, "engine", None)
+        return bool(engine is not None and getattr(self, "timeline", None) is not None
+                    and engine.volume_resting())
+
+    def _clear_effects(self) -> None:
+        self._held_effects = []
+        self.event_engine.clear_triggers()
 
     def _drain_director_requests(self) -> None:
         while True:
@@ -2576,6 +2755,12 @@ class VectorApp:
                     request.status, request.response = self._set_pulse_speed_curve(request.body)
                 elif request.method == "POST" and request.path == "/v1/effect":
                     request.status, request.response = self._play_effect(request.body)
+                elif request.method == "POST" and request.path == "/v1/effect/cancel":
+                    self._clear_effects()
+                    request.status = 200
+                    request.response = {"ok": True, "state": "effects cancelled"}
+                elif request.method == "POST" and request.path == "/v1/timeline-events":
+                    request.status, request.response = self._set_timeline_events(request.body)
                 elif request.method == "POST" and request.path == "/v1/pulse/texture":
                     request.status, request.response = self._set_pulse_texture(request.body)
                 elif request.method == "POST" and request.path == "/v1/prostate/control":
@@ -2633,7 +2818,7 @@ class VectorApp:
                 elif request.method == "POST" and request.path == "/v1/event/trigger":
                     request.status, request.response = self._trigger_director_event(request.body)
                 elif request.method == "POST" and request.path == "/v1/event/cancel":
-                    self.event_engine.clear_triggers()
+                    self._clear_effects()
                     request.status = 200
                     request.response = {"ok": True, "state": "custom events cancelled"}
                 elif request.method == "POST" and request.path == "/v1/semantic/texture":
@@ -2966,6 +3151,7 @@ class VectorApp:
             "bottom_focus": {"value": self.director_bottom_focus.get(),
                              "options": list(self.BOTTOM_FOCUS_PROFILE_NAMES)},
             "spatial_gain": gains,
+            "timeline_events": self._timeline_events_state(),
         }
 
     def _remote_levels(self, body: dict) -> tuple[int, dict]:
@@ -3064,7 +3250,7 @@ class VectorApp:
 
     def _director_events_enabled_changed(self) -> None:
         if not self.director_events_enabled.get():
-            self.event_engine.clear_triggers()
+            self._clear_effects()
         self._save_settings()
 
     def _auto_start_director(self) -> None:
@@ -3089,6 +3275,7 @@ class VectorApp:
             meta = self.timeline.load(path)
             self.timeline_file_display.set(meta.get("file") or path)
             self.timeline_status_display.set(f"Loaded {meta['actions']} actions, {meta['duration_seconds']:.1f} s")
+            self._auto_load_events_for_media(path, force=True)
             self._timeline_clock_changed()
         except Exception as exc:
             messagebox.showerror("Funscript Timeline", str(exc))
@@ -3140,8 +3327,64 @@ class VectorApp:
             self.timeline_manual_position.set(round(pos, 2))
         self._refresh_timeline_window()
 
+    def _load_timeline_events_path(self, path: str) -> None:
+        loaded = self.event_engine.load_events_file(path)
+        self.timeline_events_file_display.set(os.path.basename(path) or path)
+        self.timeline_events_status_display.set(
+            f"Events: {loaded.event_count} loaded, {len(loaded.steps)} steps"
+        )
+        self._refresh_output_config()
+
+    def _timeline_events_browse(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Load events YAML",
+            filetypes=[("Events YAML", "*.events.yml *.events.yaml *.yml *.yaml"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            self._load_timeline_events_path(path)
+        except Exception as exc:
+            messagebox.showerror("Events Overlay", str(exc))
+
+    def _timeline_events_clear(self) -> None:
+        self.event_engine.clear()
+        self.timeline_events_file_display.set("None loaded")
+        self.timeline_events_status_display.set("Events: no file loaded")
+        self._refresh_output_config()
+
+    def _timeline_events_enabled_changed(self) -> None:
+        self._refresh_output_config()
+        self._save_settings()
+
+    def _auto_load_events_for_media(self, media_path: str | None, *, force: bool = False) -> None:
+        if not media_path or not self.timeline_auto_load_events.get():
+            return
+        if not force and media_path == self._last_auto_events_media:
+            return
+        self._last_auto_events_media = media_path
+        libraries = [x.strip() for x in self.timeline_script_libraries.get().split(";") if x.strip()]
+        match = find_matching_events_file(media_path, libraries)
+        if match:
+            try:
+                self._load_timeline_events_path(match)
+            except Exception as exc:
+                self.timeline_events_status_display.set(f"Events auto-load error: {exc}")
+
     def _refresh_timeline_window(self) -> None:
         snap = self.timeline.snapshot()
+        media_path = snap.get("media_path")
+        if media_path:
+            self._auto_load_events_for_media(str(media_path))
+        pos_s = self.timeline.position_seconds()
+        media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
+        self.timeline_events_status_display.set(
+            self.event_engine.status_line(
+                media_ms,
+                enabled=bool(self.timeline_events_enabled.get()),
+                due_at=time.monotonic(),
+            )
+        )
         if snap.get("loaded"):
             self.timeline_file_display.set(str(snap.get("file") or "Loaded funscript"))
         if not snap.get("loaded"):
@@ -3150,6 +3393,11 @@ class VectorApp:
         if not snap.get("synced"):
             conf = snap.get("sync_confidence")
             suffix = "" if conf is None else f" (match confidence {conf:.0%})"
+            age = snap.get("live_l0_age_seconds")
+            if snap.get("clock_mode") == FunscriptTimeline.CLOCK_MFP and (age is None or age > 5.0):
+                # 2026-12-15: with MPC-HC as the input, MFP pattern sync waited forever: no L0 to match.
+                suffix += (" — MFP pattern sync needs strokes from MultiFunPlayer and none are arriving; "
+                           "with a direct player choose MPC/VLC/MPV direct or Auto media player")
             self.timeline_status_display.set("Loaded; waiting for timeline lock" + suffix)
             return
         pos = float(snap.get("position_seconds") or 0.0)
@@ -4172,6 +4420,7 @@ class VectorApp:
     def neutral(self) -> None:
         VectorApp._reset_gwendolyn_band(self, "neutral")
         self.passage.reset()
+        self._held_effects = []
         self.event_engine.clear_triggers()
         self.apply_config()
         self._reset_four_phase_group_delay()
@@ -4220,6 +4469,7 @@ class VectorApp:
         if mb_ctrl is not None:
             mb_ctrl.stop()
         self.passage.reset()
+        self._held_effects = []
         self.event_engine.clear_triggers()
         self.generated_motion.authored()
         self._reset_four_phase_group_delay()
@@ -4279,6 +4529,7 @@ class VectorApp:
             variable.set(text)
         self._drain_controller_events()
         self._drain_director_requests()
+        self._release_held_effects()
         desk = getattr(self, "output_desk", None)
         if desk is not None:
             desk.tick()

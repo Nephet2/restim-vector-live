@@ -687,6 +687,24 @@ class FunscriptTimeline:
             "first_reversal_seconds": (None if not reversal_times else round(max(0.0, reversal_times[0] - start), 3)),
         }
 
+    def seconds_until_active(self, horizon: float) -> float | None:
+        """With a timeline lock: seconds until the script next moves (0 if it moves now), or None if
+        it stays in a lull or hold for the whole horizon.  Without a lock: None as well."""
+        with self._lock:
+            if not self._actions:
+                return None
+            pos = self.position_seconds()
+            if pos is None:
+                return None
+            ahead = 0.0
+            while ahead <= horizon + 1e-9:
+                if pos + ahead >= self._duration:
+                    return None
+                if self._window_locked(pos + ahead, 1.0)["activity"] == "active":
+                    return round(ahead, 1)
+                ahead += 0.5
+            return None
+
     def snapshot(self) -> dict:
         with self._lock:
             meta = self.metadata()
@@ -699,6 +717,9 @@ class FunscriptTimeline:
                     "synced": False,
                     "sync_confidence": None if self._match_score is None else round(self._match_score, 3),
                     "note": "timeline loaded; waiting for enough matching live L0 to establish position",
+                    "clock_mode": self._clock_mode,
+                    "live_l0_age_seconds": (None if not self._live
+                                            else round(max(0.0, self.clock() - self._live[-1][0]), 1)),
                 }
             pos = min(self._duration, max(0.0, pos))
             now = self._window_locked(pos, 1.0)

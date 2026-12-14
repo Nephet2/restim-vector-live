@@ -178,3 +178,15 @@ def test_sample_position_reads_authored_future_without_moving_clock(tmp_path):
     assert abs(tl.sample_position(0.5) - 0.5) < 1e-9
     assert abs(tl.sample_position(1.5) - 0.5) < 1e-9
     assert tl.sample_position(99.0) == 0.0
+
+
+def test_unlocked_snapshot_reports_live_l0_age(tmp_path):
+    """2026-12-15: MPC-HC input with MFP pattern sync waited for a lock forever; the status must say why."""
+    c=FakeClock(); path=tmp_path/'x.funscript'; make_script(path)
+    t=FunscriptTimeline(clock=c); t.load(str(path)); t.set_clock_mode(FunscriptTimeline.CLOCK_MFP)
+    snap=t.snapshot()
+    assert snap['synced'] is False
+    assert snap['clock_mode']==FunscriptTimeline.CLOCK_MFP
+    assert snap['live_l0_age_seconds'] is None
+    t.observe_live(0.4, c()); c.advance(7.0)
+    assert t.snapshot()['live_l0_age_seconds']==7.0
