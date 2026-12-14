@@ -692,7 +692,16 @@
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
       "prostate_reverse": "initial",
-      "prostate_harmony_style": "initial"
+      "prostate_harmony_style": "initial",
+      "director_remote_lock_session": "initial",
+      "event_volume_headroom_auto": "initial",
+      "l0_shaping_mode": "initial",
+      "l0_shaping_strength_percent": "initial",
+      "prostate_axis_fallback_to_l0": "initial",
+      "director_remote_pin": "initial",
+      "timeline_script_smoothing_percent": "initial",
+      "prostate_stroke_axis": "initial",
+      "director_lan_remote": "initial"
     }
   },
   "empty": {
@@ -1144,7 +1153,16 @@
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
       "prostate_reverse": "initial",
-      "prostate_harmony_style": "initial"
+      "prostate_harmony_style": "initial",
+      "director_remote_lock_session": "initial",
+      "event_volume_headroom_auto": "initial",
+      "l0_shaping_mode": "initial",
+      "l0_shaping_strength_percent": "initial",
+      "prostate_axis_fallback_to_l0": "initial",
+      "director_remote_pin": "initial",
+      "timeline_script_smoothing_percent": "initial",
+      "prostate_stroke_axis": "initial",
+      "director_lan_remote": "initial"
     }
   },
   "explicit_over_legacy": {
@@ -1596,7 +1614,16 @@
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
       "prostate_reverse": "initial",
-      "prostate_harmony_style": "initial"
+      "prostate_harmony_style": "initial",
+      "director_remote_lock_session": "initial",
+      "event_volume_headroom_auto": "initial",
+      "l0_shaping_mode": "initial",
+      "l0_shaping_strength_percent": "initial",
+      "prostate_axis_fallback_to_l0": "initial",
+      "director_remote_pin": "initial",
+      "timeline_script_smoothing_percent": "initial",
+      "prostate_stroke_axis": "initial",
+      "director_lan_remote": "initial"
     }
   },
   "invalid_profiles": {
@@ -2050,7 +2077,16 @@
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
       "prostate_reverse": "initial",
-      "prostate_harmony_style": "initial"
+      "prostate_harmony_style": "initial",
+      "director_remote_lock_session": "initial",
+      "event_volume_headroom_auto": "initial",
+      "l0_shaping_mode": "initial",
+      "l0_shaping_strength_percent": "initial",
+      "prostate_axis_fallback_to_l0": "initial",
+      "director_remote_pin": "initial",
+      "timeline_script_smoothing_percent": "initial",
+      "prostate_stroke_axis": "initial",
+      "director_lan_remote": "initial"
     }
   },
   "legacy": {
@@ -2586,7 +2622,16 @@
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
       "prostate_reverse": "initial",
-      "prostate_harmony_style": "initial"
+      "prostate_harmony_style": "initial",
+      "director_remote_lock_session": "initial",
+      "event_volume_headroom_auto": "initial",
+      "l0_shaping_mode": "initial",
+      "l0_shaping_strength_percent": "initial",
+      "prostate_axis_fallback_to_l0": "initial",
+      "director_remote_pin": "initial",
+      "timeline_script_smoothing_percent": "initial",
+      "prostate_stroke_axis": "initial",
+      "director_lan_remote": "initial"
     }
   },
   "unknown_fields": {
@@ -3038,7 +3083,16 @@
       "volume_rest_level": "initial",
       "prostate_mode": "initial",
       "prostate_reverse": "initial",
-      "prostate_harmony_style": "initial"
+      "prostate_harmony_style": "initial",
+      "director_remote_lock_session": "initial",
+      "event_volume_headroom_auto": "initial",
+      "l0_shaping_mode": "initial",
+      "l0_shaping_strength_percent": "initial",
+      "prostate_axis_fallback_to_l0": "initial",
+      "director_remote_pin": "initial",
+      "timeline_script_smoothing_percent": "initial",
+      "prostate_stroke_axis": "initial",
+      "director_lan_remote": "initial"
     }
   }
 }

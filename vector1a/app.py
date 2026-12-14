@@ -4,6 +4,7 @@ import tkinter as tk
 import time
 import queue
 import math
+import socket
 import threading
 from collections import deque
 from tkinter import filedialog, messagebox, ttk
@@ -11,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from .engine import (
     ENVELOPE_MAX_TAU,
     PRIMARY_PULSE_AXES,
+    PROSTATE_STROKE_AXES,
     PULSE_BLEND_SOURCES,
     PULSE_CHANNEL_DEFAULTS,
     PULSE_CHANNEL_SOURCES,
@@ -30,7 +32,7 @@ from .pawprints_motion import PawprintsControl
 from .motion_control import CombinedControl, MotionControl, PawprintsDrive
 from .custom_spatial import CurveEditor, make_preset, validate_curves, evaluate_curves, validate_profile, validated_profiles
 from .howl_conversion import LiveConversion, positional as howl_positional
-from .events import AXIS_AUTHORED, EventEngine
+from .events import AXIS_AUTHORED, EventEngine, EventError, load_director_event_policy
 from .motion import (MotionMode, MotionParameters, PROSTATE_CLASSIC,
                      prostate_mode_box, prostate_mode_from_setting)
 from .network import LatestFrameDispatcher, MFPListener, ReStimWebSocketClient
@@ -56,7 +58,8 @@ from .settings import load_settings, save_settings, settings_path
 from .controller import (A, B, X, Y, START, LEFT_SHOULDER, RIGHT_SHOULDER, DPAD_UP, DPAD_DOWN,
                          DPAD_LEFT, DPAD_RIGHT, XInputController, controller_snapshot)
 from .variety import fit_range_for_travel, rolling_offset, rolling_value
-from .director import DirectorBridge, DirectorServer
+from .l0_shaping import AS_WRITTEN, SHAPING_MODES, normalize_mode as normalize_shaping_mode
+from .director import DirectorBridge, DirectorServer, new_remote_pin
 from .vacuglide import VacuGlideOutput
 from .handy import HandyOutput
 from .handy_control import HandyControl
@@ -73,6 +76,7 @@ from .direct_player import DEOVR, DirectPlayerInput, HERESPHERE, MFP
 from .passage import PassageController, PassagePlan
 from .passage_ui import add_passage_controls
 from .passage_sequence import SequencePlan
+from .send_capture import SendCaptureLog, session_log_path
 from .fourphase import (ELECTRODE_ORDERS, SPATIAL_MODELS, adaptive_crossover_width,
                         apply_group_delay, depth_spread, directed_signed,
                         directional_crossover_profile, map_electrode_order,
@@ -323,9 +327,12 @@ class VectorApp:
         "direct_mpc_host", "direct_mpc_port", "direct_here_host", "direct_here_port",
         "direct_deovr_host", "direct_deovr_port",
         "timeline_script_libraries", "timeline_auto_load_script", "timeline_clock_source", "timeline_interpolation",
+        "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent",
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
         "director_enabled", "director_host", "director_port", "director_events_enabled",
+        "event_volume_headroom_auto",
+        "director_lan_remote", "director_remote_pin", "director_remote_lock_session",
         "top_focus_nominal_ceiling", "top_focus_strength", "bottom_focus_strength",
         "top_spatial_gain_step_percent", "bottom_spatial_gain_step_percent",
         "top_spatial_gain_min_percent", "top_spatial_gain_max_percent",
@@ -366,7 +373,8 @@ class VectorApp:
         "jitter_enabled", "jitter_amplitude", "jitter_cycle_seconds",
         "speed_linked_variation", "variation_full_speed_percent", "variation_fade_seconds",
         "prostate_phase_step", "controller_enabled", "controller_fine_step", "minimum_radius",
-        "speed_threshold", "direction_probability", "mode", "prostate_mode", "prostate_reverse", "direct_controller_enabled", "preserve_stroke_range",
+        "speed_threshold", "direction_probability", "mode", "prostate_mode", "prostate_reverse",
+        "prostate_stroke_axis", "prostate_axis_fallback_to_l0", "direct_controller_enabled", "preserve_stroke_range",
         "timing_variation_enabled", "timing_variation_style", "timing_variation_amount",
         "timing_variation_group_multiplier",
         "variety_enabled", "variety_frequency_cycle", "variety_pulse_frequency_cycle",
@@ -413,6 +421,12 @@ class VectorApp:
         self.director_port = tk.IntVar(value=11436)
         self.director_status = tk.StringVar(value="DIRECTOR: OFF")
         self.director_events_enabled = tk.BooleanVar(value=False)
+        self.event_volume_headroom_auto = tk.BooleanVar(value=False)
+        # Tablet remote (alpha100): off by default; the PIN is made the first time it is needed.
+        self.director_lan_remote = tk.BooleanVar(value=False)
+        self.director_remote_pin = tk.StringVar(value="")
+        self.director_remote_lock_session = tk.BooleanVar(value=True)
+        self.director_remote_status = tk.StringVar(value="Tablet remote off")
         self._director_window = None
         self.session_ready_status = tk.StringVar(value="SESSION: MANUAL")
         self._startup_in_progress = False
@@ -506,6 +520,9 @@ class VectorApp:
         self.prostate_mode = tk.StringVar(value=PROSTATE_CLASSIC)
         self.prostate_mode_status = tk.StringVar(value="")
         self.prostate_reverse = tk.BooleanVar(value=False)
+        self.prostate_stroke_axis = tk.StringVar(value="L0")
+        self.prostate_axis_fallback_to_l0 = tk.BooleanVar(value=True)
+        self.prostate_axis_status = tk.StringVar(value="Shared L0")
         self.prostate_harmony_style = tk.StringVar(value=DEFAULT_HARMONY_LABEL)
         self.four_phase_return_depth = tk.DoubleVar(value=0.30)
         self.four_phase_invert = tk.BooleanVar(value=False)
@@ -684,7 +701,19 @@ class VectorApp:
 
         self.axis_router = AuthoredAxisRouter()
         self.event_engine = EventEngine()
+        try:
+            catalog, overrides, min_s, max_s = load_director_event_policy()
+            if catalog:
+                self.DIRECTOR_EVENT_CATALOG = catalog
+                self.DIRECTOR_EVENT_PARAM_OVERRIDES = overrides
+                self.DIRECTOR_EVENT_MIN_SECONDS = min_s
+                self.DIRECTOR_EVENT_MAX_SECONDS = max_s
+        except EventError as exc:
+            self._record_connection_event("DIRECTOR", f"Event allowlist YAML fallback: {exc}")
         self._director_event_history: deque[dict] = deque(maxlen=12)
+        self._send_capture_log: SendCaptureLog | None = None
+        self.send_capture_enabled = tk.BooleanVar(value=False)
+        self.send_capture_status = tk.StringVar(value="Capture off")
         self.vacuglide = VacuGlideOutput()
         self.handy = HandyOutput()
         self.handy_control = HandyControl(self.handy, self._handy_transport)
@@ -748,6 +777,11 @@ class VectorApp:
         self.timeline_status_display = tk.StringVar(value="Timeline idle")
         self.timeline_clock_source = tk.StringVar(value=FunscriptTimeline.CLOCK_AUTO)
         self.timeline_interpolation = tk.StringVar(value="Linear")
+        # Incoming L0 shaping (alpha100): "As written" and 0% are strict passthroughs.
+        self.timeline_script_smoothing_percent = tk.IntVar(value=0)
+        self.l0_shaping_mode = tk.StringVar(value=AS_WRITTEN)
+        self.l0_shaping_strength_percent = tk.IntVar(value=50)
+        self.l0_shaping_status = tk.StringVar(value="As written: no shaping")
         self.timeline_manual_position = tk.DoubleVar(value=0.0)
         self.timeline_media_host = tk.StringVar(value="127.0.0.1")
         self.timeline_vlc_port = tk.IntVar(value=8080)
@@ -1108,6 +1142,9 @@ class VectorApp:
         with self._input_lock:
             if self._direct_input is None:
                 self.axis_router.receive(command, received_at)
+                self.engine.receive_prostate_axis(
+                    command.axis, command.value, command.interval_ms, received_at
+                )
 
     def _set_startup_status(self, text: str) -> None:
         self._record_connection_event("Startup", text)
@@ -1797,6 +1834,7 @@ class VectorApp:
         try:
             self._apply_primary_pulse_timing()
             self.engine.set_range_preservation(self.preserve_stroke_range.get())
+            self._apply_l0_shaping()
             self.engine.configure_timing_variation(self.timing_variation_enabled.get(),
                 self.timing_variation_style.get(),self.timing_variation_amount.get(),
                 self.timing_variation_group_multiplier.get())
@@ -1855,6 +1893,8 @@ class VectorApp:
                                   prostate_phase_degrees=self.prostate_phase_degrees.get(),
                                   prostate_mode=prostate_mode,
                                   prostate_reverse=self.prostate_reverse.get(),
+                                  prostate_stroke_axis=self.prostate_stroke_axis.get(),
+                                  prostate_axis_fallback_to_l0=self.prostate_axis_fallback_to_l0.get(),
                                   jitter_enabled=self.jitter_enabled.get(),
                                   jitter_amplitude=self.jitter_amplitude.get(),
                                   jitter_cycle_seconds=self.jitter_cycle_seconds.get(),
@@ -2399,6 +2439,10 @@ class VectorApp:
             try:
                 if request.method == "GET" and request.path == "/v1/state":
                     request.status, request.response = 200, self._director_state()
+                elif request.method == "GET" and request.path == "/v1/remote/state":
+                    request.status, request.response = 200, self._remote_state()
+                elif request.method == "POST" and request.path == "/v1/remote/levels":
+                    request.status, request.response = self._remote_levels(request.body)
                 elif request.method == "GET" and request.path == "/v1/controller":
                     request.status, request.response = 200, self._director_controller_state()
                 elif request.method == "GET" and request.path == "/v1/capabilities":
@@ -2669,21 +2713,174 @@ class VectorApp:
             request.completed.set()
 
     def _start_director(self) -> None:
+        self._configure_remote_guard()
         if self.director_server.running:
             self.director_status.set(f"DIRECTOR: {self.director_host.get()}:{self.director_port.get()}")
+            self._refresh_remote_status()
             return
+        lan = bool(self.director_lan_remote.get())
         try:
-            host, port = self.director_server.start(self.director_host.get().strip(), self.director_port.get())
+            host, port = self.director_server.start(self.director_host.get().strip(), self.director_port.get(),
+                                                    lan_remote=lan)
         except (OSError, ValueError) as exc:
             self.director_status.set("DIRECTOR: ERROR")
+            self._refresh_remote_status()
             messagebox.showerror("Director API", str(exc))
             return
-        self.director_status.set(f"DIRECTOR: {host}:{port}")
+        self.director_status.set(f"DIRECTOR: {'LAN' if lan else host}:{port}")
+        self._refresh_remote_status()
 
     def _stop_director(self) -> None:
         self.vacuglide.stop()
         self.director_server.stop()
         self.director_status.set("DIRECTOR: OFF")
+        self._refresh_remote_status()
+
+    # ----- Tablet remote (alpha100) -----------------------------------------------------------
+    REMOTE_MAX_RAISE = 0.10  # a tablet may raise a level by at most this much per request
+
+    def _ensure_remote_pin(self) -> str:
+        pin = self.director_remote_pin.get().strip()
+        if not (len(pin) == 4 and pin.isdigit()):
+            pin = new_remote_pin()
+            self.director_remote_pin.set(pin)
+        return pin
+
+    def _configure_remote_guard(self) -> None:
+        self.director_server.guard.configure(
+            lan_enabled=bool(self.director_lan_remote.get()),
+            pin=self._ensure_remote_pin(),
+            lock_during_session=bool(self.director_remote_lock_session.get()))
+
+    @staticmethod
+    def _lan_address() -> str:
+        """This PC's LAN address. A UDP connect sends nothing; it only picks the outgoing interface."""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("10.255.255.255", 1))
+                return probe.getsockname()[0]
+        except OSError:
+            return "this-PC-IP"
+
+    def _refresh_remote_status(self) -> None:
+        status = getattr(self, "director_remote_status", None)
+        if status is None:
+            return
+        if not self.director_lan_remote.get():
+            status.set("Tablet remote off (this PC only: http://127.0.0.1:%d/remote)" % self.director_port.get())
+        elif not self.director_server.running:
+            status.set("Turn on the Director API to start the tablet remote")
+        else:
+            address = self.director_server.address
+            port = address[1] if address else self.director_port.get()
+            status.set(f"Tablet: http://{self._lan_address()}:{port}/remote   PIN {self.director_remote_pin.get()}")
+
+    def _director_lan_remote_changed(self) -> None:
+        """Rebind the listener: 0.0.0.0 with the remote on, loopback with it off."""
+        self._configure_remote_guard()
+        if self.director_server.running:
+            self.director_server.stop()  # not _stop_director: a rebind must not stop VacuGlide
+            self.director_status.set("DIRECTOR: OFF")
+            self._start_director()
+        self._refresh_remote_status()
+        self._save_settings()
+
+    def _director_remote_lock_changed(self) -> None:
+        self._configure_remote_guard()
+        self._save_settings()
+
+    def _new_remote_pin(self) -> None:
+        self.director_remote_pin.set(new_remote_pin())
+        self._configure_remote_guard()
+        self._refresh_remote_status()
+        self._save_settings()
+
+    def _remote_state(self) -> dict:
+        """GET /v1/remote/state: the small slice of state the tablet page polls once a second."""
+        control = self.engine.control_state()
+        gains = {}
+        for region, ctl in (("top", self._top_spatial_gain), ("bottom", self._bottom_spatial_gain)):
+            step, minimum, maximum, ramp = self._spatial_gain_parameters(region)
+            gains[region] = ctl.snapshot(step=step, minimum=minimum, maximum=maximum, ramp_per_second=ramp)
+        return {
+            "ok": True,
+            "vector_version": __version__,
+            "engine_state": control["engine_state"],
+            "running": control["engine_state"] == "Running" and control["output_enabled"],
+            "output_enabled": control["output_enabled"],
+            "mfp_receiving": self.mfp_status.get().startswith(("Receiving", "MFP Receiving")),
+            "presets": {
+                "active": self._preset_active,
+                "status": self.preset_status.get(),
+                "A": {"name": self.preset_a_name.get(), "saved": "A" in self._preset_slots},
+                "B": {"name": self.preset_b_name.get(), "saved": "B" in self._preset_slots},
+            },
+            "levels": {
+                "primary_ceiling": round(float(self.four_phase_volume_ceiling.get()), 3),
+                "base_volume": round(float(self.volume.get()), 3),
+                "max_raise_per_request": self.REMOTE_MAX_RAISE,
+            },
+            "motion_mode": {"value": self.engine.mode.value, "options": [m.value for m in MotionMode]},
+            "texture": {
+                "active": self._active_director_profile("texture"),
+                "options": [{"label": label, "saved": label in self._director_texture_profiles}
+                            for label in self.TEXTURE_PROFILE_NAMES],
+            },
+            "variation": {
+                "active": self._active_director_profile("variation"),
+                "options": [{"label": label, "saved": label in self._director_variation_profiles}
+                            for label in self.VARIATION_PROFILE_NAMES],
+            },
+            "symphony_mix": {
+                "active": self._active_director_profile("symphony_mix"),
+                "options": [{"label": label, "saved": label in self._director_symphony_mix_profiles}
+                            for label in self.SYMPHONY_MIX_PROFILE_NAMES],
+            },
+            "prostate_harmony": {"active": resolve_harmony(self.prostate_harmony_style.get()).label,
+                                 "options": list(HARMONY_LABELS)},
+            "primary_spatial": {"value": self._primary_spatial_choice(), "four_phase_only": True,
+                                "options": [{"value": key, "label": label}
+                                            for key, label in self.PRIMARY_SPATIAL_MODELS.items()]},
+            "top_focus": {"value": self.director_top_focus.get(), "four_phase_only": True,
+                          "options": list(self.TOP_FOCUS_PROFILE_NAMES)},
+            "bottom_focus": {"value": self.director_bottom_focus.get(),
+                             "options": list(self.BOTTOM_FOCUS_PROFILE_NAMES)},
+            "spatial_gain": gains,
+        }
+
+    def _remote_levels(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/remote/levels {primary_ceiling?, base_volume?}: absolute 0-1 values.
+
+        Lowering is always honoured in full.  Raising is capped at REMOTE_MAX_RAISE per request,
+        so a slipped finger on a tablet slider can't jump a level from 30% to 100%.
+        """
+        body = body if isinstance(body, dict) else {}
+        targets = {"primary_ceiling": self.four_phase_volume_ceiling, "base_volume": self.volume}
+        unknown = set(body) - set(targets)
+        if unknown or not body:
+            return 400, {"ok": False, "error": "send primary_ceiling and/or base_volume (0 to 1)"}
+        planned = {}
+        clamped = False
+        for key, value in body.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return 400, {"ok": False, "error": f"{key} must be a number from 0 to 1"}
+            wanted = min(1.0, max(0.0, float(value)))
+            current = float(targets[key].get())
+            if wanted > current + self.REMOTE_MAX_RAISE + 1e-9:
+                wanted = current + self.REMOTE_MAX_RAISE
+                clamped = True
+            planned[key] = round(wanted, 3)
+        previous = {key: targets[key].get() for key in planned}
+        for key, value in planned.items():
+            targets[key].set(value)
+        if not self.applier.commit():
+            for key, value in previous.items():
+                targets[key].set(value)
+            self.applier.commit()
+            return 409, {"ok": False, "error": "Vector refused that level"}
+        return 200, {"ok": True, "clamped": clamped, "levels": {
+            "primary_ceiling": round(float(self.four_phase_volume_ceiling.get()), 3),
+            "base_volume": round(float(self.volume.get()), 3)}}
 
     def _director_enabled_changed(self) -> None:
         if self.director_enabled.get():
@@ -3518,6 +3715,26 @@ class VectorApp:
                 self.restim.send_primary(*args, overrides=overrides))
         self.prostate_sender.submit(
             lambda args=result.prostate_args: self.prostate_restim.send_prostate(*args))
+        capture = self._send_capture_log
+        if capture is not None:
+            pos_s = self.timeline.position_seconds()
+            media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
+            active = (
+                self.event_engine.active_event_names(media_ms)
+                + self.event_engine.active_trigger_names(sample.due_at)
+            )
+            capture.write_sample(
+                media_ms=media_ms,
+                events_on=bool(self._output_config.director_events_enabled),
+                active=active,
+                V0=result.outgoing_volumes[0],
+                C0=c0,
+                P0=p0,
+                P3=p3,
+                P1=p1,
+                S1=overrides.get("S1"),
+                Vp=result.outgoing_volumes[1],
+            )
 
     def _receive_l0(self, value: float, interval_ms: int = 0, received_at: float | None = None) -> None:
         now = time.monotonic() if received_at is None else float(received_at)
@@ -3537,8 +3754,33 @@ class VectorApp:
                 self._prepare_local_input(value, now)
                 self.input_pipeline.receive_generated(value, interval_ms, now)
 
+    def _apply_l0_shaping(self) -> None:
+        mode = normalize_shaping_mode(self.l0_shaping_mode.get())
+        if mode != self.l0_shaping_mode.get():
+            self.l0_shaping_mode.set(mode)
+        try:
+            strength = min(100, max(0, int(self.l0_shaping_strength_percent.get())))
+        except (tk.TclError, ValueError):
+            strength = 50
+        shaper = self.input_pipeline.shaper
+        with self._input_lock:
+            shaper.configure(mode, strength / 100.0)
+        if not shaper.active:
+            self.l0_shaping_status.set("As written: no shaping")
+        else:
+            lag = shaper.nominal_lag_ms()
+            extra = (f" · adds ~{lag:.0f} ms on steady strokes" if lag >= 1
+                     else " · no delay unless a limit is reached")
+            self.l0_shaping_status.set(f"{mode} {strength}%{extra}")
+        try:
+            smoothing = min(100, max(0, int(self.timeline_script_smoothing_percent.get())))
+        except (tk.TclError, ValueError):
+            smoothing = 0
+        self.timeline.set_script_smoothing(smoothing / 100.0)
+
     def _prepare_local_input(self, value: float, now: float) -> None:
         if not self._input_ready:
+            self.input_pipeline.reset_shaping(value, now)
             self.engine.rebase_input(value, now)
             self._input_epoch = now
             self._input_ready = True
@@ -3758,6 +4000,7 @@ class VectorApp:
                            ("volume_prostate", diag.volume_prostate)):
             self.prostate_bars[key]["value"] = value
             self.prostate_values[key].set(f"{value:.4f}")
+        self.prostate_axis_status.set(self.engine.prostate_axis_status())
         variation_depth = (diag.variation_depth
                            if self.speed_linked_variation.get() else 1.0)
         path_l0 = self._spatial_path(diag.output_l0, variation_depth)
@@ -3913,7 +4156,32 @@ class VectorApp:
                 f"failures={socket_health['send_failures'] + lane['failures']}", flush=True)
         self._last_health_log_at = now
 
+    def _toggle_send_capture(self) -> None:
+        if self.send_capture_enabled.get():
+            if self._send_capture_log is None:
+                path = session_log_path()
+                try:
+                    self._send_capture_log = SendCaptureLog(path)
+                except OSError as exc:
+                    self.send_capture_enabled.set(False)
+                    self.send_capture_status.set(f"Capture error: {exc}")
+                    return
+                self.send_capture_status.set(f"Recording → {path.name}")
+        else:
+            log = self._send_capture_log
+            self._send_capture_log = None
+            if log is not None:
+                log.close()
+                suffix = f" (dropped {log.dropped})" if log.dropped else ""
+                self.send_capture_status.set(f"Saved {log.path.name}{suffix}")
+            else:
+                self.send_capture_status.set("Capture off")
+
     def close(self) -> None:
+        capture = getattr(self, "_send_capture_log", None)
+        if capture is not None:
+            self._send_capture_log = None
+            capture.close()
         desk = getattr(self, "output_desk", None)
         if desk is not None:
             desk.cancel_pending()

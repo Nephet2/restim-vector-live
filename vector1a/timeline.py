@@ -11,7 +11,10 @@ import threading
 import time
 from typing import Callable
 
-from .media_clock import MediaSnapshot, find_matching_funscript, poll_mpc, poll_vlc
+from .l0_shaping import smooth_script_positions
+from .media_clock import (
+    DEFAULT_MPV_IPC_PATH, MediaSnapshot, find_matching_funscript, poll_mpc, poll_mpv, poll_vlc,
+)
 from .motion import restim_arc
 
 
@@ -35,6 +38,7 @@ class FunscriptTimeline:
     CLOCK_AUTO = "Auto media player"
     CLOCK_VLC = "VLC direct"
     CLOCK_MPC = "MPC direct"
+    CLOCK_MPV = "MPV direct"
     CLOCK_MFP = "MFP pattern sync"
     CLOCK_MANUAL = "Manual preview"
     INTERPOLATIONS = ("Linear", "Gradient")
@@ -45,6 +49,12 @@ class FunscriptTimeline:
         self._actions: list[FunscriptAction] = []
         self._times: list[float] = []
         self._gradients: tuple[float, ...] = ()
+        # Output copy of the keyframes after optional smoothing (alpha100). Clock matching keeps
+        # using the authored keyframes so MFP pattern sync is unaffected.
+        self._script_smoothing = 0.0
+        self._raw_positions: list[float] = []
+        self._out_positions: list[float] = []
+        self._out_gradients: tuple[float, ...] = ()
         self._arc_directions: tuple[int, ...] = ()
         self._interpolation = "Linear"
         self._path: str = ""
@@ -65,6 +75,7 @@ class FunscriptTimeline:
         self._vlc_port = 8080
         self._vlc_password = ""
         self._mpc_port = 13579
+        self._mpv_ipc_path = DEFAULT_MPV_IPC_PATH
         self._script_library_dirs: list[str] = []
         self._auto_load_script = True
         self._media_snapshot: MediaSnapshot | None = None
@@ -100,7 +111,7 @@ class FunscriptTimeline:
     def passage_transport(self):
         with self._lock:
             snap = self._media_snapshot
-            valid = (self._clock_mode in (self.CLOCK_AUTO, self.CLOCK_MPC, self.CLOCK_VLC)
+            valid = (self._clock_mode in (self.CLOCK_AUTO, self.CLOCK_MPC, self.CLOCK_VLC, self.CLOCK_MPV)
                      and self._media_clock_health != "stale" and snap is not None
                      and snap.connected and snap.position_seconds is not None
                      and self._media_snapshot_received_at is not None
@@ -154,6 +165,7 @@ class FunscriptTimeline:
             self._actions = actions
             self._times = [x.at for x in actions]
             self._gradients = gradients
+            self._rebuild_output_locked()
             self._arc_directions = arc_directions
             self._path = path
             self._duration = duration
@@ -174,6 +186,9 @@ class FunscriptTimeline:
             self._actions = []
             self._times = []
             self._gradients = ()
+            self._raw_positions = []
+            self._out_positions = []
+            self._out_gradients = ()
             self._arc_directions = ()
             self._path = ""
             self._duration = 0.0
@@ -209,6 +224,7 @@ class FunscriptTimeline:
 
     def configure_media(self, *, host: str = "127.0.0.1", vlc_port: int = 8080,
                         vlc_password: str = "", mpc_port: int = 13579,
+                        mpv_ipc_path: str | None = None,
                         library_dirs: list[str] | tuple[str, ...] = (),
                         auto_load_script: bool = True) -> None:
         with self._lock:
@@ -216,6 +232,8 @@ class FunscriptTimeline:
             self._vlc_port = int(vlc_port)
             self._vlc_password = str(vlc_password or "")
             self._mpc_port = int(mpc_port)
+            if mpv_ipc_path is not None:
+                self._mpv_ipc_path = str(mpv_ipc_path).strip() or DEFAULT_MPV_IPC_PATH
             self._script_library_dirs = [str(x).strip() for x in library_dirs if str(x).strip()]
             self._auto_load_script = bool(auto_load_script)
 
@@ -225,13 +243,14 @@ class FunscriptTimeline:
                 "host": self._media_host,
                 "vlc_port": self._vlc_port,
                 "mpc_port": self._mpc_port,
+                "mpv_ipc_path": self._mpv_ipc_path,
                 "library_dirs": list(self._script_library_dirs),
                 "auto_load_script": self._auto_load_script,
             }
 
     def request_media_poll(self) -> None:
         with self._lock:
-            if self._clock_mode not in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC):
+            if self._clock_mode not in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC, self.CLOCK_MPV):
                 return
             now = self.clock()
             if self._media_poll_inflight or now - self._last_media_poll_at < 0.45:
@@ -243,19 +262,27 @@ class FunscriptTimeline:
             vlc_port = self._vlc_port
             password = self._vlc_password
             mpc_port = self._mpc_port
+            mpv_ipc_path = self._mpv_ipc_path
         threading.Thread(target=self._media_poll_worker,
-                         args=(mode, host, vlc_port, password, mpc_port),
+                         args=(mode, host, vlc_port, password, mpc_port, mpv_ipc_path),
                          name="VectorTimelineMediaClock", daemon=True).start()
 
-    def _media_poll_worker(self, mode: str, host: str, vlc_port: int, password: str, mpc_port: int) -> None:
+    def _media_poll_worker(self, mode: str, host: str, vlc_port: int, password: str, mpc_port: int,
+                           mpv_ipc_path: str = DEFAULT_MPV_IPC_PATH) -> None:
         try:
             if mode == self.CLOCK_VLC:
                 snap = poll_vlc(host, vlc_port, password)
             elif mode == self.CLOCK_MPC:
                 snap = poll_mpc(host, mpc_port)
+            elif mode == self.CLOCK_MPV:
+                snap = poll_mpv(mpv_ipc_path)
             else:
                 vlc = poll_vlc(host, vlc_port, password)
-                snap = vlc if vlc.connected else poll_mpc(host, mpc_port)
+                if vlc.connected:
+                    snap = vlc
+                else:
+                    mpc = poll_mpc(host, mpc_port)
+                    snap = mpc if mpc.connected else poll_mpv(mpv_ipc_path)
             auto_candidate = None
             with self._lock:
                 received_at = self.clock()
@@ -312,7 +339,7 @@ class FunscriptTimeline:
                 self._media_poll_inflight = False
 
     def set_clock_mode(self, mode: str) -> None:
-        if mode not in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC, self.CLOCK_MFP, self.CLOCK_MANUAL):
+        if mode not in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC, self.CLOCK_MPV, self.CLOCK_MFP, self.CLOCK_MANUAL):
             raise ValueError("unknown timeline clock source")
         with self._lock:
             current = self.position_seconds()
@@ -399,26 +426,58 @@ class FunscriptTimeline:
         with self._lock:
             self._interpolation = interpolation
 
-    def _interp_locked(self, seconds: float, *, gradient: bool = False) -> float:
+    def set_script_smoothing(self, strength: float) -> None:
+        """0 = as written; up to 1 = strongest jitter/staircase smoothing on output (alpha100)."""
+        strength = min(1.0, max(0.0, float(strength)))
+        with self._lock:
+            if abs(strength - self._script_smoothing) < 1e-9 and \
+                    len(self._out_positions) == len(self._actions):
+                return
+            self._script_smoothing = strength
+            self._rebuild_output_locked()
+
+    @property
+    def script_smoothing(self) -> float:
+        with self._lock:
+            return self._script_smoothing
+
+    def _rebuild_output_locked(self) -> None:
+        raw = [a.pos for a in self._actions]
+        self._raw_positions = raw
+        if self._script_smoothing <= 0.0 or len(raw) < 5:
+            self._out_positions, self._out_gradients = raw, self._gradients
+            return
+        smoothed = smooth_script_positions(self._times, raw, self._script_smoothing)
+        self._out_positions = smoothed
+        self._out_gradients = self._monotone_gradients(
+            [FunscriptAction(t, p) for t, p in zip(self._times, smoothed)])
+
+    def _interp_locked(self, seconds: float, *, gradient: bool = False, output: bool = False) -> float:
         if not self._actions:
             return 0.5
+        if len(self._raw_positions) != len(self._actions):
+            self._raw_positions = [a.pos for a in self._actions]
+        if output and len(self._out_positions) == len(self._actions):
+            positions, gradients = self._out_positions, self._out_gradients
+        else:
+            positions, gradients = self._raw_positions, self._gradients
         if seconds <= self._actions[0].at:
-            return self._actions[0].pos
+            return positions[0]
         if seconds >= self._duration:
-            return self._actions[-1].pos
+            return positions[-1]
         idx = bisect_right(self._times, seconds)
-        a = self._actions[idx - 1]
-        b = self._actions[idx]
-        span = max(1e-9, b.at - a.at)
-        p = (seconds - a.at) / span
+        a_at, b_at = self._times[idx - 1], self._times[idx]
+        a_pos, b_pos = positions[idx - 1], positions[idx]
+        span = max(1e-9, b_at - a_at)
+        p = (seconds - a_at) / span
         if not gradient:
-            return a.pos + (b.pos - a.pos) * p
-        start_slope = self._gradients[idx - 1] * span
-        end_slope = self._gradients[idx] * span
+            return a_pos + (b_pos - a_pos) * p
+        start_slope = gradients[idx - 1] * span
+        end_slope = gradients[idx] * span
         # Cubic Hermite in Horner form, as in Signal Lab.
-        cubic = 2 * (a.pos - b.pos) + start_slope + end_slope
-        quadratic = 3 * (b.pos - a.pos) - 2 * start_slope - end_slope
-        return a.pos + p * (start_slope + p * (quadratic + p * cubic))
+        cubic = 2 * (a_pos - b_pos) + start_slope + end_slope
+        quadratic = 3 * (b_pos - a_pos) - 2 * start_slope - end_slope
+        return a_pos + p * (start_slope + p * (quadratic + p * cubic))
 
     def _match_locked(self, now: float) -> None:
         samples = list(self._live)
@@ -471,7 +530,8 @@ class FunscriptTimeline:
             if not self._actions:
                 return None
             return self._interp_locked(min(self._duration, max(0.0, float(seconds))),
-                                       gradient=(interpolation or self._interpolation) == "Gradient")
+                                       gradient=(interpolation or self._interpolation) == "Gradient",
+                                       output=True)
 
     @property
     def interpolation(self) -> str:
@@ -483,7 +543,7 @@ class FunscriptTimeline:
         with self._lock:
             if not self._actions or seconds >= self._duration or seconds + lead < self._times[0]:
                 return None
-            return self._interp_locked(seconds + lead, gradient=interpolation == "Gradient")
+            return self._interp_locked(seconds + lead, gradient=interpolation == "Gradient", output=True)
 
     @staticmethod
     def _keyframe_arc_directions(actions: list[FunscriptAction]) -> tuple[int, ...]:
@@ -527,7 +587,7 @@ class FunscriptTimeline:
                 return None
             if self._clock_mode == self.CLOCK_MANUAL:
                 return self._manual_current_locked()
-            if self._clock_mode in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC):
+            if self._clock_mode in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC, self.CLOCK_MPV):
                 snap = self._media_snapshot
                 if self._clock_mode == self.CLOCK_AUTO and self._media_clock_health == "stale" and self._match_position is not None:
                     return self._match_position
@@ -656,9 +716,9 @@ class FunscriptTimeline:
                 "position_seconds": round(pos, 3),
                 "remaining_seconds": round(max(0.0, self._duration - pos), 3),
                 "sync_confidence": (1.0 if self._clock_mode == self.CLOCK_MANUAL or
-                                      (self._clock_mode in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC) and self._media_clock_health != "stale")
+                                      (self._clock_mode in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC, self.CLOCK_MPV) and self._media_clock_health != "stale")
                                       else None if self._match_score is None else round(self._match_score, 3)),
-                "clock_authoritative": (self._clock_mode in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC) and
+                "clock_authoritative": (self._clock_mode in (self.CLOCK_AUTO, self.CLOCK_VLC, self.CLOCK_MPC, self.CLOCK_MPV) and
                                         self._media_clock_health != "stale"),
                 "now": now,
                 "next_10_seconds": near,

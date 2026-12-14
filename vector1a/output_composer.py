@@ -447,6 +447,12 @@ class OutputComposer:
                 (primary_frequency, primary_pulse_frequency, primary_pulse_rise, primary_pulse_width),
                 sample.due_at, config, howl_pulse, sample.primary_pulse_smoothed))
         if config.director_events_enabled:
+            if config.event_volume_headroom_auto:
+                headroom, _winner = self.event_engine.event_volume_headroom()
+                if headroom > 0.0:
+                    from .events import scale_volume_for_event_headroom
+                    primary_volume = scale_volume_for_event_headroom(primary_volume, headroom)
+                    bottom_volume = scale_volume_for_event_headroom(bottom_volume, headroom)
             event_base = authored_overrides or {}
             event_values = self.event_engine.apply_triggers(sample.due_at, {
                 "volume": event_base.get("V0", primary_volume),

@@ -43,7 +43,9 @@ class PassageAPITests(unittest.TestCase):
         handler.path = '/v1/passage/preview'
         handler.headers = {'Content-Length': '2'}
         handler.rfile = BytesIO(b'{}')
-        handler.server = SimpleNamespace(bridge=SimpleNamespace(
+        handler.client_address = ('127.0.0.1', 50000)  # a native local client, as in real use
+        from vector1a.director import RemoteGuard
+        handler.server = SimpleNamespace(guard=RemoteGuard(), bridge=SimpleNamespace(
             # The handler passes a timeout (DirectorBridge.submit accepts one).
             submit=lambda method, path, body, timeout=None:
                 (lambda r: (r.status, r.response))(self.request(path.rsplit('/',1)[-1], body))))

@@ -1,0 +1,91 @@
+# Director API event allowlist policy.
+#
+# By default, Vector 1A exposes the curated recipes listed under `include`
+# (or every recipe in event_definitions.yml minus `exclude` when `include` is
+# omitted). Restart Vector after editing. Invalid YAML safely falls back to
+# Vector's built-in Director event catalog.
+
+include:
+  - mcb_tease
+  - mcb_throb
+  - mcb_calm
+  - mcb_intensity_build
+  - mcb_release
+  - clutch_tranquil
+  - clutch_pulse_wobble
+  - pulse_freq_shift
+  - pulse_width_shift
+  - volume_shift
+
+exclude:
+  - tranquil
+  - test_slaps
+
+duration_seconds:
+  minimum: 2.0
+  maximum: 60.0
+
+# Optional Director-facing param overrides merged over recipe defaults.
+param_overrides:
+  mcb_tease:
+    tease_amplitude: 0.15
+  mcb_throb:
+    throb_amplitude: 0.20
+  mcb_calm:
+    calm_amplitude: 0.12
+  mcb_intensity_build:
+    end_boost: 0.15
+  mcb_release:
+    volume_drop: -0.15
+  clutch_tranquil:
+    calm_amplitude: 0.15
+  clutch_pulse_wobble:
+    wobble_amplitude: 10
+  pulse_width_shift:
+    shift_start: 15
+    shift_end: 15
+  volume_shift:
+    shift_start: 0.05
+    shift_end: 0.05
+
+events:
+  mcb_tease:
+    label: Tease
+    description: Slow volume modulation with a moderate pulse rate
+    default_duration_seconds: 12.0
+  mcb_throb:
+    label: Throb
+    description: Pronounced low-rate volume modulation
+    default_duration_seconds: 10.0
+  mcb_calm:
+    label: Calm
+    description: Gentle modulation with a lower pulse rate
+    default_duration_seconds: 15.0
+  mcb_intensity_build:
+    label: Intensity build
+    description: Gradual temporary increase
+    default_duration_seconds: 10.0
+  mcb_release:
+    label: Release
+    description: Gradual temporary reduction
+    default_duration_seconds: 8.0
+  clutch_tranquil:
+    label: Tranquil
+    description: Slow, smooth volume modulation
+    default_duration_seconds: 20.0
+  clutch_pulse_wobble:
+    label: Pulse wobble
+    description: Temporary pulse-width movement
+    default_duration_seconds: 10.0
+  pulse_freq_shift:
+    label: Pulse-frequency shift
+    description: Temporary pulse-frequency offset
+    default_duration_seconds: 5.0
+  pulse_width_shift:
+    label: Pulse-width shift
+    description: Temporary pulse-width offset
+    default_duration_seconds: 5.0
+  volume_shift:
+    label: Volume shift
+    description: Small temporary volume offset
+    default_duration_seconds: 5.0

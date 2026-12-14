@@ -227,6 +227,135 @@ def poll_mpc(host: str = "127.0.0.1", port: int = 13579) -> MediaSnapshot:
         return MediaSnapshot("MPC", False, error=str(exc))
 
 
+DEFAULT_MPV_IPC_PATH = (
+    r"\\.\pipe\mpvsocket" if os.name == "nt" else "/tmp/mpvsocket"
+)
+
+
+def normalize_mpv_ipc_path(path: str | None) -> str:
+    """Resolve an mpv ``--input-ipc-server`` endpoint for this OS."""
+    text = (path or "").strip() or DEFAULT_MPV_IPC_PATH
+    if os.name != "nt":
+        return text
+    lower = text.lower()
+    if lower.startswith("\\\\.\\pipe\\"):
+        return text
+    normalized = text.replace("/", "\\").lstrip("\\")
+    return "\\\\.\\pipe\\" + normalized
+
+
+def _mpv_ipc_exchange(endpoint: str, payload: dict, *, timeout: float = 0.35) -> dict | None:
+    """Send one JSON IPC command and return the matching reply object."""
+    message = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+    request_id = payload.get("request_id")
+
+    def _read_reply(reader) -> dict | None:
+        buf = b""
+        while True:
+            chunk = reader(4096)
+            if not chunk:
+                return None
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if "event" in obj and "error" not in obj:
+                    continue
+                if request_id is not None and obj.get("request_id") not in (None, request_id):
+                    continue
+                return obj
+
+    if os.name == "nt":
+        try:
+            with open(endpoint, "r+b", buffering=0) as pipe:
+                pipe.write(message)
+                return _read_reply(pipe.read)
+        except OSError:
+            return None
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout)
+        sock.connect(endpoint)
+        sock.sendall(message)
+        return _read_reply(sock.recv)
+    except OSError:
+        return None
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _mpv_get_property(endpoint: str, name: str, *, request_id: int, timeout: float = 0.35):
+    reply = _mpv_ipc_exchange(
+        endpoint,
+        {"command": ["get_property", name], "request_id": request_id},
+        timeout=timeout,
+    )
+    if not reply or reply.get("error") not in (None, "success"):
+        return None
+    return reply.get("data")
+
+
+def poll_mpv(ipc_path: str | None = None) -> MediaSnapshot:
+    """Read position/path from mpv JSON IPC (Unix socket or Windows named pipe)."""
+    endpoint = normalize_mpv_ipc_path(ipc_path)
+    try:
+        paused = _mpv_get_property(endpoint, "pause", request_id=1)
+        pos = _mpv_get_property(endpoint, "time-pos", request_id=2)
+        if pos is None:
+            pos = _mpv_get_property(endpoint, "playback-time", request_id=3)
+        dur = _mpv_get_property(endpoint, "duration", request_id=4)
+        speed = _mpv_get_property(endpoint, "speed", request_id=5)
+        path = _mpv_get_property(endpoint, "path", request_id=6)
+        title = _mpv_get_property(endpoint, "media-title", request_id=7)
+        if pos is None and paused is None and path is None:
+            return MediaSnapshot("MPV", False, error=f"mpv IPC not available at {endpoint}")
+        media_path = str(path).strip() if path else None
+        if media_path and not os.path.isabs(media_path):
+            working = _mpv_get_property(endpoint, "working-directory", request_id=8)
+            if working:
+                media_path = os.path.normpath(os.path.join(str(working), media_path))
+        try:
+            position = float(pos) if pos is not None else None
+        except (TypeError, ValueError):
+            position = None
+        try:
+            duration = float(dur) if dur is not None else None
+        except (TypeError, ValueError):
+            duration = None
+        try:
+            rate = float(speed) if speed is not None else 1.0
+        except (TypeError, ValueError):
+            rate = 1.0
+        if paused is True:
+            state = "paused"
+        elif paused is False:
+            state = "playing"
+        else:
+            state = "unknown"
+        if not title and media_path:
+            title = os.path.basename(media_path)
+        elif title:
+            title = str(title)
+        return MediaSnapshot(
+            "MPV", True, state, position, duration, rate, media_path, title,
+            position_source="time-pos",
+        )
+    except Exception as exc:
+        return MediaSnapshot("MPV", False, error=str(exc))
+
+
 def local_smb_path(resource: str) -> Path | None:
     """Resolve a HereSphere SMB resource against this PC's Windows shares."""
     if os.name != "nt":
@@ -273,24 +402,39 @@ def local_smb_path(resource: str) -> Path | None:
     return None
 
 
-def find_matching_funscript(media_path: str | None, library_dirs: list[str] | tuple[str, ...] = ()) -> str | None:
+def media_filename_stem(media_path: str | None) -> str | None:
+    """Return the final path component stem, handling both ``\\`` and ``/`` separators."""
     if not media_path:
         return None
-    media = Path(media_path)
-    basename = media.stem
-    exact_name = basename + ".funscript"
+    name = str(media_path).strip().replace("\\", "/").rsplit("/", 1)[-1]
+    if not name:
+        return None
+    stem = Path(name).stem
+    return stem or None
+
+
+def _find_matching_named_files(
+    media_path: str | None,
+    exact_names: tuple[str, ...] | list[str],
+    library_dirs: list[str] | tuple[str, ...] = (),
+) -> str | None:
+    if not media_path or not exact_names:
+        return None
+    names = tuple(exact_names)
     candidates: list[Path] = []
-    if media.parent:
-        candidates.append(media.parent / exact_name)
+    if os.path.isfile(media_path):
+        parent = Path(media_path).resolve().parent
+        for name in names:
+            candidates.append(parent / name)
     for folder in library_dirs:
         if not folder:
             continue
         root = Path(os.path.expanduser(folder))
-        candidates.append(root / exact_name)
+        for name in names:
+            candidates.append(root / name)
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate.resolve())
-    # Library fallback: exact basename anywhere below the configured roots.
     for folder in library_dirs:
         if not folder:
             continue
@@ -298,9 +442,29 @@ def find_matching_funscript(media_path: str | None, library_dirs: list[str] | tu
         if not root.is_dir():
             continue
         try:
-            for match in root.rglob(exact_name):
-                if match.is_file():
-                    return str(match.resolve())
+            for name in names:
+                for match in root.rglob(name):
+                    if match.is_file():
+                        return str(match.resolve())
         except OSError:
             continue
     return None
+
+
+def find_matching_funscript(media_path: str | None, library_dirs: list[str] | tuple[str, ...] = ()) -> str | None:
+    stem = media_filename_stem(media_path)
+    if not stem:
+        return None
+    return _find_matching_named_files(media_path, (stem + ".funscript",), library_dirs)
+
+
+def find_matching_events_file(
+    media_path: str | None,
+    library_dirs: list[str] | tuple[str, ...] = (),
+) -> str | None:
+    stem = media_filename_stem(media_path)
+    if not stem:
+        return None
+    return _find_matching_named_files(
+        media_path, (stem + ".events.yml", stem + ".events.yaml"), library_dirs
+    )

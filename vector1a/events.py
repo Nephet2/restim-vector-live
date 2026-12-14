@@ -1032,3 +1032,187 @@ class EventEngine:
         if trigger_bit:
             return f"{base}; {trigger_bit}{warn}"
         return f"{base}{warn}"
+
+    def event_volume_headroom(self) -> tuple[float, str | None]:
+        """Return ``(reserved_headroom, source_event_name)`` across loaded steps and active triggers."""
+        steps: list[ActiveStep] = list(self.loaded.steps)
+        with self._trigger_lock:
+            for trigger in self._triggers:
+                steps.extend(trigger.steps)
+        return compute_event_volume_headroom(steps, normalization=self.normalization)
+
+
+# ---------------------------------------------------------------------------
+# Event volume headroom & Director allowlist policy
+# ---------------------------------------------------------------------------
+
+VOLUME_HEADROOM_AXES = frozenset({"volume", "volume-prostate"})
+VOLUME_HEADROOM_IGNORED_EVENTS = frozenset({"test_slaps"})
+VOLUME_HEADROOM_CAP = 0.5
+_DEFAULT_ALLOWLIST_PATH = Path(__file__).with_name("director_event_allowlist.yml")
+_DEFAULT_DIRECTOR_EXCLUDE = ("tranquil", "test_slaps")
+_DEFAULT_DIRECTOR_MIN_SECONDS = 2.0
+_DEFAULT_DIRECTOR_MAX_SECONDS = 60.0
+
+
+def _param_float(params: dict[str, Any], key: str, default: float = 0.0) -> float:
+    try:
+        value = params.get(key, default)
+        return default if value is None else float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def peak_additive_volume_delta(
+    step: ActiveStep,
+    normalization: dict[str, dict[str, float]] | None = None,
+) -> float:
+    """Largest upward additive volume contribution *step* can reach."""
+    if step.axis not in VOLUME_HEADROOM_AXES:
+        return 0.0
+    params = step.params
+    if str(params.get("mode", "additive")) != "additive":
+        return 0.0
+    norm = normalization or DEFAULT_NORMALIZATION
+    if step.operation == "apply_linear_change":
+        start = normalize_value(step.axis, _param_float(params, "start_value"), norm)
+        end = normalize_value(
+            step.axis,
+            _param_float(params, "end_value", _param_float(params, "start_value")),
+            norm,
+        )
+        return max(0.0, start, end)
+    if step.operation == "apply_modulation":
+        offset = normalize_value(step.axis, _param_float(params, "max_level_offset"), norm)
+        amplitude = normalize_value(step.axis, _param_float(params, "amplitude"), norm)
+        return max(0.0, offset + abs(amplitude))
+    return 0.0
+
+
+def compute_event_volume_headroom(
+    steps: list[ActiveStep] | tuple[ActiveStep, ...],
+    *,
+    normalization: dict[str, dict[str, float]] | None = None,
+    ignore_names: frozenset[str] | set[str] = VOLUME_HEADROOM_IGNORED_EVENTS,
+    cap: float = VOLUME_HEADROOM_CAP,
+) -> tuple[float, str | None]:
+    """Max per-event additive volume delta across *steps*, with the winner name."""
+    best = 0.0
+    winner: str | None = None
+    for step in steps:
+        if step.event_name in ignore_names:
+            continue
+        delta = peak_additive_volume_delta(step, normalization)
+        if delta > best:
+            best = delta
+            winner = step.event_name
+    return min(cap, best), winner
+
+
+def scale_volume_for_event_headroom(volume: float, headroom: float) -> float:
+    """Shrink *volume* so additive events have ``headroom`` left to climb into."""
+    reserved = min(VOLUME_HEADROOM_CAP, max(0.0, float(headroom)))
+    return min(1.0, max(0.0, float(volume) * (1.0 - reserved)))
+
+
+def _humanize_director_event_id(event_id: str) -> str:
+    return str(event_id).replace("_", " ").replace("-", " ")
+
+
+def load_director_event_policy(
+    definitions_path: Path | str | None = None,
+    allowlist_path: Path | str | None = None,
+) -> tuple[dict[str, tuple[str, str, float]], dict[str, dict[str, Any]], float, float]:
+    """Build the Director event catalog from definitions + YAML allowlist policy.
+
+    Returns ``(catalog, param_overrides, min_seconds, max_seconds)`` where
+    ``catalog`` maps event id -> ``(label, description, default_duration_seconds)``.
+    """
+    definitions, _normalization = load_definitions(
+        Path(definitions_path) if definitions_path else None
+    )
+    policy_path = Path(allowlist_path) if allowlist_path else _DEFAULT_ALLOWLIST_PATH
+    if policy_path.is_file():
+        raw = load_yaml_file(policy_path)
+        if raw is None:
+            data: dict[str, Any] = {}
+        elif not isinstance(raw, dict):
+            raise EventError("Director event allowlist must be a YAML mapping.")
+        else:
+            data = raw
+    else:
+        data = {
+            "exclude": list(_DEFAULT_DIRECTOR_EXCLUDE),
+            "duration_seconds": {
+                "minimum": _DEFAULT_DIRECTOR_MIN_SECONDS,
+                "maximum": _DEFAULT_DIRECTOR_MAX_SECONDS,
+            },
+        }
+
+    include_raw = data.get("include")
+    if include_raw is not None and not isinstance(include_raw, list):
+        raise EventError("Director allowlist 'include' must be a list.")
+    include = (
+        {str(name).strip() for name in include_raw if str(name).strip()}
+        if include_raw is not None
+        else None
+    )
+
+    exclude_raw = data.get("exclude") or []
+    if not isinstance(exclude_raw, list):
+        raise EventError("Director allowlist 'exclude' must be a list.")
+    exclude = {str(name).strip() for name in exclude_raw if str(name).strip()}
+
+    duration = data.get("duration_seconds") or {}
+    if duration and not isinstance(duration, dict):
+        raise EventError("Director allowlist 'duration_seconds' must be a mapping.")
+    try:
+        min_seconds = float(duration.get("minimum", _DEFAULT_DIRECTOR_MIN_SECONDS))
+        max_seconds = float(duration.get("maximum", _DEFAULT_DIRECTOR_MAX_SECONDS))
+    except (TypeError, ValueError) as exc:
+        raise EventError(f"Director allowlist duration bounds are invalid: {exc}") from exc
+    if not (0 < min_seconds <= max_seconds):
+        raise EventError("Director allowlist duration minimum must be > 0 and <= maximum.")
+
+    overrides_raw = data.get("param_overrides") or {}
+    if not isinstance(overrides_raw, dict):
+        raise EventError("Director allowlist 'param_overrides' must be a mapping.")
+    param_overrides: dict[str, dict[str, Any]] = {}
+    for event_id, params in overrides_raw.items():
+        if isinstance(params, dict):
+            param_overrides[str(event_id)] = dict(params)
+
+    meta_raw = data.get("events") or {}
+    if meta_raw and not isinstance(meta_raw, dict):
+        raise EventError("Director allowlist 'events' must be a mapping.")
+
+    catalog: dict[str, tuple[str, str, float]] = {}
+    for event_id, definition in definitions.items():
+        name = str(event_id)
+        if include is not None and name not in include:
+            continue
+        if name in exclude or not isinstance(definition, dict):
+            continue
+        default_params = definition.get("default_params") or {}
+        if not isinstance(default_params, dict):
+            default_params = {}
+        try:
+            default_seconds = float(default_params.get("duration_ms", 10_000)) / 1000.0
+        except (TypeError, ValueError):
+            default_seconds = 10.0
+        default_seconds = min(max_seconds, max(min_seconds, default_seconds))
+
+        meta = meta_raw.get(name) if isinstance(meta_raw, dict) else None
+        if not isinstance(meta, dict):
+            meta = {}
+        label = str(meta.get("label") or _humanize_director_event_id(name))
+        description = str(meta.get("description") or "")
+        if "default_duration_seconds" in meta:
+            try:
+                default_seconds = float(meta["default_duration_seconds"])
+            except (TypeError, ValueError):
+                pass
+            default_seconds = min(max_seconds, max(min_seconds, default_seconds))
+        catalog[name] = (label, description, default_seconds)
+
+    return catalog, param_overrides, min_seconds, max_seconds

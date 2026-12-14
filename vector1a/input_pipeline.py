@@ -2,6 +2,8 @@
 from __future__ import annotations
 import threading
 
+from .l0_shaping import L0Shaper
+
 class TempoController:
     def __init__(self, timeline):
         self.timeline = timeline
@@ -103,19 +105,25 @@ class TempoController:
 
 
 class InputPipeline:
-    def __init__(self, engine, timeline, generated_motion, tempo):
+    def __init__(self, engine, timeline, generated_motion, tempo, shaper=None):
         self.engine = engine
         self.timeline = timeline
         self.generated_motion = generated_motion
         self.tempo = tempo
+        self.shaper = shaper if shaper is not None else L0Shaper()
         self.latest_authored_l0 = 0.5
 
     def receive_authored(self, value: float, interval_ms: int, now: float) -> None:
         self.latest_authored_l0 = max(0.0, min(1.0, float(value)))
         # Observe the original signal before any output-side tempo transform.
         self.timeline.observe_live(value, now)
+        # Shape every sample (alpha100) so the filter stays warm while generated motion plays.
+        shaped = self.shaper.process(value, now)
         if not self.generated_motion.active:
-            self.engine.receive_l0(self.tempo.transform(value, now), interval_ms, now)
+            self.engine.receive_l0(self.tempo.transform(shaped, now), interval_ms, now)
+
+    def reset_shaping(self, value: float | None = None, now: float | None = None) -> None:
+        self.shaper.reset(value, now)
 
     def receive_generated(self, value: float, interval_ms: int, now: float) -> None:
         self.engine.receive_l0(self.tempo.transform(value, now), interval_ms, now,

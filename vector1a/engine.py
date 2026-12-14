@@ -19,6 +19,13 @@ from .envelope import EnvelopeChain, advance_lookup
 
 
 PRIMARY_PULSE_AXES = ("frequency", "pulse_frequency", "pulse_rise", "pulse_width")
+PROSTATE_STROKE_AXES = ("L0", "L3", "L1", "L2", "R0", "R1", "R2")
+
+
+def normalize_prostate_stroke_axis(axis: str | None) -> str:
+    """Return a canonical prostate stroke axis name (default ``'L0'``)."""
+    code = str(axis or "").strip().upper()
+    return code if code in PROSTATE_STROKE_AXES else "L0"
 PULSE_BASE_SOURCES = (
     "Ramp level",
     "Speed",
@@ -224,10 +231,16 @@ class VectorEngine:
         self.prostate_mode: MotionMode | None = None
         self.prostate_calculator = MotionCalculator()
         self.prostate_reverse = False   # Mirror L0 (x -> 1 - x) for the Prostate path only.
+        self.prostate_stroke_axis: str = "L0"
+        self.prostate_axis_fallback_to_l0: bool = True
         self._lock = threading.RLock()
         now = clock()
         self._segment = SegmentState(0, now, now, 0.5, 0.5)
         self._raw_l0 = 0.5
+        self._prostate_segment = SegmentState(0, now, now, 0.5, 0.5)
+        self._prostate_raw = 0.5
+        self._prostate_last_input_time: float | None = None
+        self._prostate_stale_seconds: float = 1.5
         self._keyframe_arc: tuple[float, float] | None = None
         self._last_input_time = now
         self._last_input_position = 0.5
@@ -370,6 +383,8 @@ class VectorEngine:
                   prostate_phase_degrees: float = 0.0,
                   prostate_mode: MotionMode | None = None,
                   prostate_reverse: bool = False,
+                  prostate_stroke_axis: str = "L0",
+                  prostate_axis_fallback_to_l0: bool = True,
                   jitter_enabled: bool = False, jitter_amplitude: float = 0.02,
                   jitter_cycle_seconds: float = 1.0,
                   speed_linked_variation: bool = True,
@@ -453,10 +468,20 @@ class VectorEngine:
                 self.parameter_curves = validate_parameter_curves(parameter_curves)
             prostate_mode = None if prostate_mode is None else MotionMode(prostate_mode)
             prostate_reverse = bool(prostate_reverse)
+            prostate_stroke_axis = normalize_prostate_stroke_axis(prostate_stroke_axis)
+            prostate_axis_fallback_to_l0 = bool(prostate_axis_fallback_to_l0)
+            axis_changed = prostate_stroke_axis != self.prostate_stroke_axis
             mode_changed = (mode != self.mode or prostate_mode != self.prostate_mode
-                            or prostate_reverse != self.prostate_reverse)
+                            or prostate_reverse != self.prostate_reverse or axis_changed)
             self.prostate_mode = prostate_mode
             self.prostate_reverse = prostate_reverse
+            self.prostate_stroke_axis = prostate_stroke_axis
+            self.prostate_axis_fallback_to_l0 = prostate_axis_fallback_to_l0
+            if axis_changed:
+                now = self.clock()
+                self._prostate_last_input_time = None
+                self._prostate_segment = SegmentState(0, now, now, 0.5, 0.5)
+                self._prostate_raw = 0.5
             self.rate_hz = max(1, min(200, int(rate_hz)))
             self.lookahead_seconds = max(0.05, min(10.0, float(lookahead_seconds)))
             self.pulse_smoothing_seconds = max(0.0, min(20.0, float(pulse_smoothing_seconds)))
@@ -991,23 +1016,51 @@ class VectorEngine:
             pw_p, pw_s = self._resolve_channel_pair("pulse_width", drivers)
             pulse_width = self._calculate_pulse_width(
                 scheduled_at, speed, output_l0, pw_s, **({"primary": pw_p} if pw_p is not None else {}))
-            prostate_segment = self._jitter_segment(
-                self._modified_segment(self._stroke_for_time(scheduled_at), scheduled_at), variation_depth)
-            known_bounds = self._known_stroke_bounds
-            prostate_sweep = None
-            if self.prostate_mode is not None:
-                # Primary geometry for the chosen mode; Mode 4 follows strokes.
-                alpha_prostate, beta_prostate, prostate_sweep = self._calculate_prostate_motion(
-                    self._stroke_for_time(scheduled_at)
-                    if self.prostate_mode == MotionMode.RESTIM_ORIGINAL else self._segment,
-                    scheduled_at, variation_depth)
-            elif known_bounds is None:
-                alpha_prostate, beta_prostate = self._calculate_prostate(
-                    prostate_segment, scheduled_at)
+            use_independent_axis = self.prostate_stroke_axis != "L0"
+            axis_live = (
+                use_independent_axis
+                and self._prostate_last_input_time is not None
+                and (scheduled_at - self._prostate_last_input_time) <= self._prostate_stale_seconds
+            )
+            if use_independent_axis and (axis_live or not self.prostate_axis_fallback_to_l0):
+                p_base_seg = self._prostate_segment
+                prostate_segment = self._jitter_segment(
+                    self._modified_segment(p_base_seg, scheduled_at), variation_depth
+                )
+                if axis_live:
+                    dt_p = max(1e-3, p_base_seg.end_time - p_base_seg.start_time)
+                    prostate_speed = min(100.0, abs(p_base_seg.end_position - p_base_seg.start_position) / dt_p * 50.0)
+                else:
+                    prostate_speed = 0.0
+                prostate_sweep = None
+                if self.prostate_mode is not None:
+                    alpha_prostate, beta_prostate, prostate_sweep = self._calculate_prostate_motion(
+                        p_base_seg, scheduled_at, variation_depth
+                    )
+                else:
+                    alpha_prostate, beta_prostate = self._calculate_prostate(
+                        prostate_segment, scheduled_at
+                    )
+                volume_prostate = self._calculate_prostate_volume(scheduled_at, prostate_speed)
+                known_bounds = self._known_stroke_bounds
             else:
-                alpha_prostate, beta_prostate = self._calculate_known_prostate(
-                    scheduled_at, variation_depth, known_bounds)
-            volume_prostate = self._calculate_prostate_volume(scheduled_at, speed)
+                prostate_segment = self._jitter_segment(
+                    self._modified_segment(self._stroke_for_time(scheduled_at), scheduled_at), variation_depth)
+                known_bounds = self._known_stroke_bounds
+                prostate_sweep = None
+                if self.prostate_mode is not None:
+                    # Primary geometry for the chosen mode; Mode 4 follows strokes.
+                    alpha_prostate, beta_prostate, prostate_sweep = self._calculate_prostate_motion(
+                        self._stroke_for_time(scheduled_at)
+                        if self.prostate_mode == MotionMode.RESTIM_ORIGINAL else self._segment,
+                        scheduled_at, variation_depth)
+                elif known_bounds is None:
+                    alpha_prostate, beta_prostate = self._calculate_prostate(
+                        prostate_segment, scheduled_at)
+                else:
+                    alpha_prostate, beta_prostate = self._calculate_known_prostate(
+                        scheduled_at, variation_depth, known_bounds)
+                volume_prostate = self._calculate_prostate_volume(scheduled_at, speed)
             self._sequence += 1
             sample = OutputSample(
                 self._sequence, scheduled_at, scheduled_at + self.lookahead_seconds,
@@ -1694,6 +1747,48 @@ class VectorEngine:
         else:
             radius = math.hypot(alpha - 0.5, beta - 0.5)
         return alpha, beta, (min(1.0, max(0.0, position)), min(0.5, radius))
+
+    def receive_prostate_axis(
+        self,
+        axis: str,
+        value: float,
+        interval_ms: int = 0,
+        received_at: float | None = None,
+    ) -> None:
+        """Accept a non-L0 MFP axis command for the independent prostate stroke channel."""
+        code = str(axis or "").strip().upper()
+        with self._lock:
+            if self.prostate_stroke_axis == "L0" or code != self.prostate_stroke_axis:
+                return
+            now = self.clock() if received_at is None else float(received_at)
+            target = min(1.0, max(0.0, float(value)))
+            duration = max(0.0, int(interval_ms) / 1000.0)
+            current = self._prostate_segment.position(now)
+            self._prostate_segment = SegmentState(
+                self._prostate_segment.sequence + 1,
+                now,
+                now + duration,
+                current,
+                target,
+            )
+            self._prostate_raw = target
+            self._prostate_last_input_time = now
+
+    def prostate_axis_status(self, now: float | None = None) -> str:
+        """Human-readable guardrail status for the configured prostate stroke axis."""
+        with self._lock:
+            axis = self.prostate_stroke_axis
+            if axis == "L0":
+                return "Shared L0"
+            t = self.clock() if now is None else float(now)
+            if (
+                self._prostate_last_input_time is not None
+                and (t - self._prostate_last_input_time) <= self._prostate_stale_seconds
+            ):
+                return f"{axis} live"
+            if self.prostate_axis_fallback_to_l0:
+                return f"{axis} silent → using L0"
+            return f"{axis} silent (prostate held)"
 
     def _calculate_prostate(self, stroke: SegmentState, at_time: float) -> tuple[float, float]:
         # RFP tear-shaped prostate path is generated from inverted L0;

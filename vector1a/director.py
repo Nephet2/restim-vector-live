@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import json
+import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Empty, Queue
@@ -39,13 +42,145 @@ class DirectorBridge:
         return self._requests.get_nowait()
 
 
+REMOTE_HEADER = "X-Vector-Pin"
+REMOTE_CLIENT_HEADER = "X-Vector-Remote"
+REMOTE_PAGE_PATHS = ("/remote", "/remote/", "/remote/manifest.webmanifest")
+# The tablet may only reach these.  Passages, events, VacuGlide, the Gwendolyn level band and
+# everything else stay loopback-only.
+REMOTE_GET_PATHS = frozenset({"/v1/remote/state"})
+REMOTE_POST_PATHS = frozenset({
+    "/v1/stop", "/v1/neutral", "/v1/resume", "/v1/preset", "/v1/remote/levels",
+    "/v1/semantic/symphony-mix", "/v1/semantic/prostate-harmony", "/v1/motion-mode",
+    "/v1/semantic/texture", "/v1/semantic/variation", "/v1/semantic/primary-spatial",
+    "/v1/semantic/top-focus", "/v1/semantic/bottom-focus",
+    "/v1/spatial-gain/top", "/v1/spatial-gain/bottom",
+})
+# Always allowed, even while a Gwendolyn/Director session holds the remote lock.
+REMOTE_LOCK_EXEMPT = frozenset({"/v1/stop"})
+
+
+def is_loopback_address(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(str(host).split("%", 1)[0])
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return bool((mapped or address).is_loopback)
+
+
+def new_remote_pin() -> str:
+    return f"{secrets.randbelow(10000):04d}"
+
+
+class RemoteGuard:
+    """Decides what a tablet on the LAN may do.  Pure logic, so it is tested without sockets.
+
+    * Requests from this PC (loopback) keep the existing Director behaviour.
+    * Requests from anywhere else need the LAN remote enabled, the PIN, and an allowlisted path.
+    * Wrong PINs lock that address out for a minute after five tries, and everyone out for
+      five minutes after thirty tries in ten minutes, so a four-digit PIN can't be walked.
+    * While a local Director client (Gwendolyn) has been active recently and the session lock is
+      on, a tablet may only press STOP.
+    """
+
+    PER_ADDRESS_FAILURES = 5
+    PER_ADDRESS_LOCKOUT_SECONDS = 60.0
+    GLOBAL_FAILURES = 30
+    GLOBAL_WINDOW_SECONDS = 600.0
+    GLOBAL_LOCKOUT_SECONDS = 300.0
+    SESSION_IDLE_SECONDS = 20.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.lan_enabled = False
+        self.pin = ""
+        self.lock_during_session = True
+        self._failures: dict[str, list[float]] = {}
+        self._locked_until: dict[str, float] = {}
+        self._global_failures: list[float] = []
+        self._global_locked_until = 0.0
+        self._last_local_activity: float | None = None
+
+    def configure(self, *, lan_enabled: bool, pin: str, lock_during_session: bool) -> None:
+        with self._lock:
+            if pin != self.pin:
+                self._failures.clear()
+                self._locked_until.clear()
+                self._global_failures.clear()
+                self._global_locked_until = 0.0
+            self.lan_enabled = bool(lan_enabled)
+            self.pin = str(pin or "")
+            self.lock_during_session = bool(lock_during_session)
+
+    def note_local_activity(self, now: float | None = None) -> None:
+        with self._lock:
+            self._last_local_activity = time.monotonic() if now is None else float(now)
+
+    def session_active(self, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else float(now)
+        with self._lock:
+            last = self._last_local_activity
+        return last is not None and now - last < self.SESSION_IDLE_SECONDS
+
+    def locked(self, now: float | None = None) -> bool:
+        return self.lock_during_session and self.session_active(now)
+
+    def _pin_ok(self, address: str, supplied: str, now: float) -> tuple[int, str] | None:
+        with self._lock:
+            if now < self._global_locked_until:
+                return 429, "Too many wrong PINs. Remote paused for a few minutes."
+            if now < self._locked_until.get(address, 0.0):
+                return 429, "Too many wrong PINs from this device. Wait a minute."
+            if self.pin and secrets.compare_digest(str(supplied or ""), self.pin):
+                self._failures.pop(address, None)
+                return None
+            tries = [t for t in self._failures.get(address, []) if now - t < self.PER_ADDRESS_LOCKOUT_SECONDS]
+            tries.append(now)
+            self._failures[address] = tries
+            if len(tries) >= self.PER_ADDRESS_FAILURES:
+                self._locked_until[address] = now + self.PER_ADDRESS_LOCKOUT_SECONDS
+                self._failures.pop(address, None)
+            self._global_failures = [t for t in self._global_failures if now - t < self.GLOBAL_WINDOW_SECONDS]
+            self._global_failures.append(now)
+            if len(self._global_failures) >= self.GLOBAL_FAILURES:
+                self._global_locked_until = now + self.GLOBAL_LOCKOUT_SECONDS
+                self._global_failures.clear()
+            return 401, "Wrong PIN"
+
+    def authorize(self, *, address: str, method: str, path: str, pin: str | None,
+                  remote_client: bool = False, now: float | None = None) -> tuple[int, str] | None:
+        """None means go ahead; otherwise (status, error)."""
+        now = time.monotonic() if now is None else float(now)
+        if is_loopback_address(address):
+            if path.startswith("/v1/") and not remote_client:
+                self.note_local_activity(now)
+            return None
+        if not self.lan_enabled:
+            return 403, "LAN remote is off in Vector"
+        allowed = REMOTE_GET_PATHS if method == "GET" else REMOTE_POST_PATHS if method == "POST" else frozenset()
+        if path not in allowed:
+            return 404, "not found"
+        refused = self._pin_ok(address, pin or "", now)
+        if refused is not None:
+            return refused
+        if method == "POST" and path not in REMOTE_LOCK_EXEMPT and self.locked(now):
+            return 423, "Locked: a Gwendolyn/Director session is active. STOP still works."
+        return None
+
+    def status(self, now: float | None = None) -> dict[str, Any]:
+        return {"lan_enabled": self.lan_enabled, "locked": self.locked(now),
+                "session_active": self.session_active(now),
+                "lock_during_session": self.lock_during_session}
+
+
 class _DirectorHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, handler, bridge: DirectorBridge):
+    def __init__(self, address, handler, bridge: DirectorBridge, guard: RemoteGuard):
         super().__init__(address, handler)
         self.bridge = bridge
+        self.guard = guard
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -53,6 +188,69 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, _format: str, *_args) -> None:
         return
+
+    def _send_page(self, body: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                         "connect-src 'self'; img-src data:; manifest-src 'self'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_remote_page(self, path: str) -> None:
+        from .remote_page import REMOTE_MANIFEST, REMOTE_PAGE_HTML
+        if path.endswith(".webmanifest"):
+            self._send_page(REMOTE_MANIFEST.encode("utf-8"), "application/manifest+json")
+        else:
+            self._send_page(REMOTE_PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _host_is_literal(self) -> bool:
+        """Defeat DNS rebinding: the remote endpoints only answer to an IP or localhost Host."""
+        host = (self.headers.get("Host") or "").strip()
+        if host.startswith("["):
+            host = host[1:].split("]", 1)[0]
+        else:
+            host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+        if host.lower() == "localhost":
+            return True
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return True
+
+    def _authorized(self, method: str, path: str) -> bool:
+        remote_endpoint = path.startswith("/v1/remote/") or path.startswith("/remote")
+        local = is_loopback_address(self.client_address[0])
+        if (remote_endpoint or not local) and not self._host_is_literal():
+            self._send(403, {"ok": False, "error": "Use the PC's IP address to reach the remote"})
+            return False
+        origin = self.headers.get("Origin")
+        if (remote_endpoint or not local) and origin and origin != f"http://{self.headers.get('Host', '')}":
+            self._send(403, {"ok": False, "error": "cross-site request refused"})
+            return False
+        guard: RemoteGuard = self.server.guard  # type: ignore[attr-defined]
+        refused = guard.authorize(
+            address=self.client_address[0], method=method, path=path,
+            pin=self.headers.get(REMOTE_HEADER),
+            remote_client=bool(self.headers.get(REMOTE_CLIENT_HEADER)))
+        if refused is None and local and path.startswith("/v1/remote/") and not self.headers.get(REMOTE_HEADER) \
+                and origin:
+            # A browser page on this PC still needs the PIN for the remote endpoints.
+            refused = (401, "PIN required")
+        if refused is None and local and origin and self.headers.get(REMOTE_HEADER) and guard.pin:
+            if not secrets.compare_digest(self.headers.get(REMOTE_HEADER, ""), guard.pin):
+                refused = (401, "Wrong PIN")
+        if refused is not None:
+            self._send(refused[0], {"ok": False, "error": refused[1]})
+            return False
+        return True
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -95,10 +293,24 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
-        if path not in ("/v1/state", "/v1/capabilities", "/v1/controller", "/v1/vacuglide"):
+        if path in REMOTE_PAGE_PATHS:
+            guard: RemoteGuard = self.server.guard  # type: ignore[attr-defined]
+            if not is_loopback_address(self.client_address[0]) and not guard.lan_enabled:
+                self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
+                return
+            if not self._host_is_literal():
+                self._send(403, {"ok": False, "error": "Use the PC's IP address to reach the remote"})
+                return
+            self._serve_remote_page(path)
+            return
+        if path not in ("/v1/state", "/v1/capabilities", "/v1/controller", "/v1/vacuglide", "/v1/remote/state"):
             self._send(404, {"ok": False, "error": "not found"})
             return
+        if not self._authorized("GET", path):
+            return
         status, payload = self.server.bridge.submit("GET", path, {})  # type: ignore[attr-defined]
+        if path == "/v1/remote/state" and isinstance(payload, dict):
+            payload = {**payload, "remote": self.server.guard.status()}  # type: ignore[attr-defined]
         self._send(status, payload)
 
     def do_POST(self) -> None:
@@ -116,8 +328,11 @@ class _Handler(BaseHTTPRequestHandler):
                 "/v1/generated-motion/plan", "/v1/generated-motion/hold",
                 "/v1/generated-motion/resume", "/v1/generated-motion/authored",
                 "/v1/event/trigger", "/v1/event/cancel",
-                "/v1/modifier/target", "/v1/modifier/stroke-range", "/v1/modifier/tempo", "/v1/modifier/restore"):
+                "/v1/modifier/target", "/v1/modifier/stroke-range", "/v1/modifier/tempo", "/v1/modifier/restore",
+                "/v1/remote/levels"):
             self._send(404, {"ok": False, "error": "not found"})
+            return
+        if not self._authorized("POST", path):
             return
         if path == "/v1/vacuglide" and (
                 self.headers.get_content_type() != "application/json" or self.headers.get("Origin")):
@@ -133,12 +348,17 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class DirectorServer:
-    """Small loopback-only HTTP server. Vector itself remains AI-independent."""
+    """Small loopback HTTP server. Vector itself remains AI-independent.
+
+    With ``lan_remote=True`` it listens on every interface so a tablet can open ``/remote``;
+    the RemoteGuard then requires the PIN from anything that is not this PC.
+    """
 
     LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
     def __init__(self, bridge: DirectorBridge):
         self.bridge = bridge
+        self.guard = RemoteGuard()
         self._server: _DirectorHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -153,13 +373,15 @@ class DirectorServer:
         host, port = self._server.server_address[:2]
         return str(host), int(port)
 
-    def start(self, host: str = "127.0.0.1", port: int = 11436) -> tuple[str, int]:
-        if host not in self.LOOPBACK_HOSTS:
-            raise ValueError("Director API is loopback-only in this release")
+    def start(self, host: str = "127.0.0.1", port: int = 11436, *, lan_remote: bool = False) -> tuple[str, int]:
+        if lan_remote:
+            host = "0.0.0.0"
+        elif host not in self.LOOPBACK_HOSTS:
+            raise ValueError("Director API is loopback-only unless the LAN tablet remote is enabled")
         if self.running:
             assert self.address is not None
             return self.address
-        server = _DirectorHTTPServer((host, int(port)), _Handler, self.bridge)
+        server = _DirectorHTTPServer((host, int(port)), _Handler, self.bridge, self.guard)
         thread = threading.Thread(target=server.serve_forever, name="vector-director-http", daemon=True)
         self._server, self._thread = server, thread
         thread.start()
