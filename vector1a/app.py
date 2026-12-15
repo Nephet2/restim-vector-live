@@ -77,6 +77,13 @@ from .motorbunny_control import (
 )
 from .generated_motion import GeneratedMotionSource, MotionPlan, PATTERNS
 from .mfp_lookahead import AXIS_CHOICES as MFP_LOOKAHEAD_AXES, DEFAULT_AXIS as MFP_LOOKAHEAD_DEFAULT_AXIS, MfpLookahead
+from .activity_rules import (
+    ActivityRuleEngine,
+    default_activity_rules,
+    open_activity_rules_editor,
+    rules_from_list,
+    rules_to_list,
+)
 from .timeline import FunscriptTimeline
 from .media_clock import find_matching_events_file
 from .direct_player import DEOVR, DirectPlayerInput, HERESPHERE, MFP
@@ -336,6 +343,7 @@ class VectorApp:
         "direct_deovr_host", "direct_deovr_port",
         "timeline_script_libraries", "timeline_auto_load_script", "timeline_clock_source", "timeline_interpolation",
         "timeline_events_enabled", "timeline_auto_load_events", "mfp_lookahead_axis",
+        "activity_rules_enabled", "activity_rules_min_hold",
         "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent", "l0_sync_trim_ms",
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
@@ -786,6 +794,12 @@ class VectorApp:
         self.mfp_lookahead = MfpLookahead()
         self.mfp_lookahead_axis = tk.StringVar(value=MFP_LOOKAHEAD_DEFAULT_AXIS)
         self.mfp_lookahead_status = tk.StringVar(value="")
+        self.activity_rules_engine = ActivityRuleEngine()
+        self.activity_rules_enabled = tk.BooleanVar(value=False)
+        self.activity_rules_min_hold = tk.DoubleVar(value=12.0)
+        self.activity_rules_status = tk.StringVar(value="Auto-switch off")
+        self.activity_rules_metrics = tk.StringVar(value="Waiting for motion…")
+        self._applying_activity_rule = False
         self.vacuglide_control = VacuGlideControl(self.vacuglide, self._vacuglide_transport)
         self.vacuglide_control.pressure_control = self.output_control  # Civet x Pawprints VacuGlide speed
         self.vacuglide_control.load_follow_settings()  # Funscript averaging and full speed (2026-12-04)
@@ -2418,6 +2432,7 @@ class VectorApp:
             },
             "future": self.engine.director_forecast(),
             "timeline": self._timeline_or_lookahead_snapshot(),
+            "activity_rules": self.activity_rules_engine.status_dict(),
             "custom_events": self._director_event_state(),
             "semantic": {
                 "texture": self._active_director_profile("texture"),
@@ -3441,6 +3456,7 @@ class VectorApp:
         )
         if snap.get("loaded"):
             self.timeline_file_display.set(str(snap.get("file") or "Loaded funscript"))
+        self._tick_activity_rules()
         if not snap.get("loaded"):
             self.timeline_status_display.set("Timeline idle — load a .funscript to enable authored lookahead")
             return
@@ -3529,6 +3545,14 @@ class VectorApp:
             self.authored_routing_mode.set(decoded.routing_mode)
         for name, value in decoded.selections.items():
             getattr(self, name).set(value)
+        act_engine = getattr(self, "activity_rules_engine", None)
+        if act_engine is not None:
+            if "activity_rules" in raw:
+                act_engine.rules = rules_from_list(raw.get("activity_rules"))
+            try:
+                act_engine.min_hold_seconds = max(1.0, float(self.activity_rules_min_hold.get()))
+            except (tk.TclError, ValueError, TypeError):
+                pass
         for axis in PRIMARY_PULSE_AXES:
             mix_var = getattr(self, f"{axis}_mix_percent", None)
             if mix_var is None:
@@ -3773,6 +3797,11 @@ class VectorApp:
             values["director_symphony_mix_profiles"] = sym_profiles
         if hasattr(self, "director_symphony_mix") and self.director_symphony_mix.get() != "Balanced Classic":
             values["director_symphony_mix"] = self.director_symphony_mix.get()
+        act_engine = getattr(self, "activity_rules_engine", None)
+        if act_engine is not None:
+            serialized = rules_to_list(act_engine.rules)
+            if serialized != rules_to_list(default_activity_rules()):
+                values["activity_rules"] = serialized
         if hasattr(self, "motorbunny_control"):
             mb_values: dict[str, object] = {}
             for key, default in (
@@ -3950,6 +3979,8 @@ class VectorApp:
         profile = profiles.get(label)
         if not profile:
             return
+        if not getattr(self, "_applying_activity_rule", False):
+            self.activity_rules_engine.notify_manual_override()
         owned = set(self._director_profile_fields(kind))
         for name, value in profile.items():
             if name in owned:  # an older preset may hold another kind's fields
@@ -4167,6 +4198,78 @@ class VectorApp:
                 self.vacuglide_control.motion.receive(value, interval_ms, now)
                 self._handy_l0_seen = now
                 self.handy_live.receive(value, interval_ms, now)
+                self.activity_rules_engine.observe_l0(value, now)
+
+    def _activity_rules_changed(self) -> None:
+        try:
+            self.activity_rules_engine.min_hold_seconds = max(1.0, float(self.activity_rules_min_hold.get()))
+        except (tk.TclError, ValueError):
+            pass
+        if not self.activity_rules_enabled.get():
+            self.activity_rules_engine.reset_state()
+            self.activity_rules_status.set("Auto-switch off")
+        self._save_settings()
+
+    def _reset_activity_rules(self) -> None:
+        self.activity_rules_engine.rules = default_activity_rules()
+        self.activity_rules_engine.reset_state()
+        self.activity_rules_status.set("Rules reset to defaults")
+        self._save_settings()
+
+    def _open_activity_rules_editor(self) -> None:
+        def _on_save(updated):
+            self.activity_rules_engine.rules = updated
+            self.activity_rules_engine.reset_state()
+            self._save_settings()
+
+        open_activity_rules_editor(
+            self.root,
+            self.activity_rules_engine.rules,
+            spatial_options=tuple(self.PRIMARY_SPATIAL_MODELS.values()),
+            texture_options=tuple(self.TEXTURE_PROFILE_NAMES),
+            variation_options=tuple(self.VARIATION_PROFILE_NAMES),
+            symphony_options=tuple(self.SYMPHONY_MIX_PROFILE_NAMES),
+            harmony_options=tuple(HARMONY_LABELS),
+            on_save=_on_save,
+        )
+
+    def _apply_activity_rule(self, rule) -> None:
+        self._applying_activity_rule = True
+        try:
+            if rule.primary_spatial and rule.primary_spatial in SPATIAL_MODELS:
+                self.four_phase_spatial_model.set(rule.primary_spatial)
+            if rule.texture and rule.texture in self._director_texture_profiles:
+                self._apply_director_profile("texture", rule.texture)
+            if rule.variation and rule.variation in self._director_variation_profiles:
+                self._apply_director_profile("variation", rule.variation)
+            if rule.symphony_mix:
+                if rule.symphony_mix in self._director_symphony_mix_profiles:
+                    self._apply_director_profile("symphony_mix", rule.symphony_mix)
+                elif rule.symphony_mix in PULSE_SYMPHONY_PRESETS:
+                    self.apply_pulse_symphony_preset(rule.symphony_mix)
+            if rule.prostate_harmony and rule.prostate_harmony in HARMONY_LABELS:
+                self.prostate_harmony_style.set(rule.prostate_harmony)
+            self.applier.commit()
+        finally:
+            self._applying_activity_rule = False
+
+    def _tick_activity_rules(self) -> None:
+        try:
+            self.activity_rules_engine.min_hold_seconds = max(1.0, float(self.activity_rules_min_hold.get()))
+        except (tk.TclError, ValueError):
+            pass
+        timeline_snap = self._timeline_or_lookahead_snapshot()
+        director_locked = bool(getattr(self, "director_server", None) and self.director_server.guard.status().get("locked"))
+        triggered = self.activity_rules_engine.evaluate(
+            timeline_snap,
+            enabled=bool(self.activity_rules_enabled.get()),
+            director_locked=director_locked,
+        )
+        feat = self.activity_rules_engine.last_features
+        self.activity_rules_metrics.set(feat.summary() if feat else "Waiting for motion…")
+        self.activity_rules_status.set(self.activity_rules_engine.last_status)
+        if triggered is not None:
+            self._apply_activity_rule(triggered)
 
     def _receive_generated_l0(self, value: float, interval_ms: int = 0,
                               received_at: float | None = None) -> None:

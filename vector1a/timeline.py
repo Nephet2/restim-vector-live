@@ -645,11 +645,15 @@ class FunscriptTimeline:
         speeds: list[float] = []
         directions: list[int] = []
         reversal_times: list[float] = []
+        dwell_time = 0.0
         prev_dir = 0
         for (ta, pa), (tb, pb) in zip(points, points[1:]):
             dt = max(1e-6, tb - ta)
             v = (pb - pa) / dt
-            speeds.append(abs(v))
+            abs_v = abs(v)
+            speeds.append(abs_v)
+            if abs_v < 0.15:
+                dwell_time += dt
             direction = 1 if v > 1e-4 else (-1 if v < -1e-4 else 0)
             directions.append(direction)
             if direction and prev_dir and direction != prev_dir:
@@ -659,6 +663,17 @@ class FunscriptTimeline:
         local_min = min(positions)
         local_max = max(positions)
         amplitude = local_max - local_min
+        mean_pos = sum(positions) / len(positions) if positions else 0.5
+        position_zone = "top" if mean_pos >= 0.65 else ("base" if mean_pos <= 0.35 else "mid")
+        intervals = [b - a for a, b in zip(reversal_times, reversal_times[1:]) if b > a]
+        if len(intervals) >= 2:
+            mean_iv = sum(intervals) / len(intervals)
+            var_iv = sum((x - mean_iv) ** 2 for x in intervals) / len(intervals)
+            period_cv = (math.sqrt(var_iv) / mean_iv) if mean_iv > 1e-6 else 0.0
+        else:
+            period_cv = 0.0
+        regularity = "steady" if period_cv <= 0.28 else ("moderate" if period_cv <= 0.55 else "irregular")
+        dwell_ratio = min(1.0, max(0.0, dwell_time / max(1e-6, end - start)))
         mean_speed = sum(speeds) / len(speeds) if speeds else 0.0
         peak_speed = max(speeds, default=0.0)
         reversal_rate = len(reversal_times) / max(0.1, end - start)
@@ -683,7 +698,13 @@ class FunscriptTimeline:
             "direction": direction,
             "position_range": [round(local_min, 4), round(local_max, 4)],
             "amplitude": round(amplitude, 4),
+            "amplitude_percent": round(amplitude * 100.0, 1),
+            "mean_position": round(mean_pos, 4),
+            "position_zone": position_zone,
             "focus_region": focus,
+            "period_cv": round(period_cv, 3),
+            "regularity": regularity,
+            "dwell_ratio": round(dwell_ratio, 3),
             "mean_speed_per_second": round(mean_speed, 3),
             "peak_speed_per_second": round(peak_speed, 3),
             "reversals": len(reversal_times),

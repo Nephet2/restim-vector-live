@@ -1430,6 +1430,35 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
         foreground="#6b7280", wraplength=820, justify="left",
     ).pack(anchor="w", pady=(2, 0))
 
+    # 6. Activity Auto-Switch (Funscript Pattern Rules)
+    act_card = _card(body, "Activity Auto-Switch (Funscript Pattern Rules)", 5, 0, pady=(8, 0))
+    app.area_targets["Activity rules"] = ("automation", act_card)
+    act_top = ttk.Frame(act_card)
+    act_top.pack(fill="x")
+    ttk.Checkbutton(
+        act_top,
+        text="Enable automatic Semantic Profile switching",
+        variable=app.activity_rules_enabled,
+        command=app._activity_rules_changed,
+    ).pack(side="left")
+    ttk.Label(act_top, text="Min hold (s):").pack(side="left", padx=(14, 4))
+    hold_sp = ttk.Spinbox(
+        act_top, from_=3, to=120, increment=1,
+        textvariable=app.activity_rules_min_hold, width=5,
+        command=app._activity_rules_changed,
+    )
+    hold_sp.pack(side="left")
+    ttk.Button(act_top, text="Edit rules…", command=app._open_activity_rules_editor).pack(side="left", padx=(12, 4))
+    ttk.Button(act_top, text="Reset defaults", command=app._reset_activity_rules).pack(side="left")
+    ttk.Label(
+        act_card, textvariable=app.activity_rules_status,
+        font=("TkDefaultFont", 9, "bold"), foreground="#1f2937",
+    ).pack(anchor="w", pady=(6, 0))
+    ttk.Label(
+        act_card, textvariable=app.activity_rules_metrics,
+        foreground="#4b5563", wraplength=820, justify="left",
+    ).pack(anchor="w", pady=(2, 0))
+
 
 def build_diagnostics_tab(app, container: ttk.Frame) -> None:
     """Tab 5: DiagnosticsPanel (Signal path, Samples, Signal Quality) + Connection Log."""
