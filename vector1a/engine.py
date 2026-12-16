@@ -232,6 +232,7 @@ class VectorEngine:
         self.prostate_mode: MotionMode | None = None
         self.prostate_calculator = MotionCalculator()
         self.prostate_reverse = False   # Mirror L0 (x -> 1 - x) for the Prostate path only.
+        self.three_phase_invert = False  # Mirror L0 (x -> 1 - x) for 3-phase (ABCBA) primary alpha/beta only.
         # The mirror fades over REVERSE_FADE_SECONDS while running (no step jump, no rebuffer).
         self._prostate_reverse_from = 0.0
         self._prostate_reverse_target = 0.0
@@ -388,6 +389,7 @@ class VectorEngine:
                   prostate_phase_degrees: float = 0.0,
                   prostate_mode: MotionMode | None = None,
                   prostate_reverse: bool = False,
+                  three_phase_invert: bool = False,
                   prostate_stroke_axis: str = "L0",
                   prostate_axis_fallback_to_l0: bool = True,
                   jitter_enabled: bool = False, jitter_amplitude: float = 0.02,
@@ -473,10 +475,13 @@ class VectorEngine:
                 self.parameter_curves = validate_parameter_curves(parameter_curves)
             prostate_mode = None if prostate_mode is None else MotionMode(prostate_mode)
             prostate_reverse = bool(prostate_reverse)
+            three_phase_invert = bool(three_phase_invert)
             prostate_stroke_axis = normalize_prostate_stroke_axis(prostate_stroke_axis)
             prostate_axis_fallback_to_l0 = bool(prostate_axis_fallback_to_l0)
             axis_changed = prostate_stroke_axis != self.prostate_stroke_axis
-            mode_changed = (mode != self.mode or prostate_mode != self.prostate_mode or axis_changed)
+            mode_changed = (mode != self.mode or prostate_mode != self.prostate_mode
+                            or three_phase_invert != self.three_phase_invert or axis_changed)
+            self.three_phase_invert = three_phase_invert
             if prostate_reverse != self.prostate_reverse:
                 now = self.clock()
                 target = 1.0 if prostate_reverse else 0.0
@@ -730,12 +735,17 @@ class VectorEngine:
                                         abs(stroke.end_position-stroke.start_position)))
             if (sample.mode == MotionMode.RESTIM_ORIGINAL
                     and stroke.start_time <= sample.calculated_at <= stroke.end_time):
-                alpha, beta, position, speed = self.calculator.calculate(
-                    MotionMode.RESTIM_ORIGINAL,
-                    self._jitter_segment(
-                        self._modified_segment(stroke, sample.calculated_at), sample.variation_depth),
-                    sample.calculated_at, self.params
-                )
+                repair_seg = self._jitter_segment(
+                    self._modified_segment(stroke, sample.calculated_at), sample.variation_depth)
+                if self.three_phase_invert:
+                    inv_seg = replace(repair_seg, start_position=1.0 - repair_seg.start_position,
+                                      end_position=1.0 - repair_seg.end_position)
+                    alpha, beta, inv_pos, speed = self.calculator.calculate(
+                        MotionMode.RESTIM_ORIGINAL, inv_seg, sample.calculated_at, self.params)
+                    position = 1.0 - inv_pos
+                else:
+                    alpha, beta, position, speed = self.calculator.calculate(
+                        MotionMode.RESTIM_ORIGINAL, repair_seg, sample.calculated_at, self.params)
                 sample = replace(sample, output_l0=position, speed_percent=speed,
                                  alpha=alpha, beta=beta)
             if (self.prostate_mode == MotionMode.RESTIM_ORIGINAL
@@ -1006,9 +1016,20 @@ class VectorEngine:
                 scheduled_at, calculation_segment.speed_percent)
             calculation_segment = self._modified_segment(calculation_segment, scheduled_at)
             calculation_segment = self._jitter_segment(calculation_segment, variation_depth)
-            alpha, beta, output_l0, speed = self.calculator.calculate(
-                self.mode, calculation_segment, scheduled_at, self.params,
-                self.spatial_curve, self.spatial_blend * variation_depth)
+            if self.three_phase_invert:
+                inv_seg = replace(
+                    calculation_segment,
+                    start_position=1.0 - calculation_segment.start_position,
+                    end_position=1.0 - calculation_segment.end_position,
+                )
+                alpha, beta, inv_l0, speed = self.calculator.calculate(
+                    self.mode, inv_seg, scheduled_at, self.params,
+                    self.spatial_curve, self.spatial_blend * variation_depth)
+                output_l0 = 1.0 - inv_l0
+            else:
+                alpha, beta, output_l0, speed = self.calculator.calculate(
+                    self.mode, calculation_segment, scheduled_at, self.params,
+                    self.spatial_curve, self.spatial_blend * variation_depth)
             output_volume = self._calculate_volume(scheduled_at, speed)
             norm_speed = min(1.0, max(0.0, speed / 100.0))
             norm_l0 = min(1.0, max(0.0, output_l0))

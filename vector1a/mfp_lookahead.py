@@ -233,6 +233,26 @@ class MfpLookahead:
     def position_seconds(self) -> float | None:
         return None        # never claims a script position: it is a lookahead, not a loaded file
 
+    def lookahead_windows(
+        self,
+        horizon: float = 24.0,
+        window_s: float = 8.0,
+        step_s: float = 1.0,
+        now: float | None = None,
+    ) -> list[tuple[float, dict]]:
+        """Sample future windows from the verified MFP lookahead axis."""
+        now = self.clock() if now is None else float(now)
+        with self._lock:
+            if not self.verified(now):
+                return []
+            built = self._timeline_locked(now)
+            if built is None or self._lag is None:
+                return []
+            usable = min(float(horizon), max(0.0, self._lag - window_s))
+            if usable <= 0.0:
+                return []
+            return built[0].lookahead_windows(horizon=usable, window_s=window_s, step_s=step_s)
+
     def snapshot(self, now: float | None = None) -> dict | None:
         """The /v1/state timeline shape (synced, now, next_10_seconds, next_30_seconds) or None."""
         now = self.clock() if now is None else float(now)

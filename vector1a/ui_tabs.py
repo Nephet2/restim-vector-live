@@ -392,9 +392,11 @@ def build_live_feel_tab(app, body: ttk.Frame) -> None:
     # 4-phase primary L0 direction (same setting as the Four-Phase Spatial Output card).
     reverse_row = ttk.Frame(core)
     reverse_row.grid(row=3, column=1, columnspan=4, sticky="w", padx=6, pady=(6, 0))
-    ttk.Checkbutton(reverse_row, text="Reverse L0 direction (4-phase primary)", variable=app.four_phase_invert,
+    ttk.Checkbutton(reverse_row, text="Reverse L0 direction (3-phase primary)", variable=app.three_phase_invert,
                     command=lambda: app.applier.commit()).pack(side="left")
-    ttk.Label(reverse_row, text="Only affects a 4-phase (E1–E4) primary output.",
+    ttk.Checkbutton(reverse_row, text="Reverse L0 direction (4-phase primary)", variable=app.four_phase_invert,
+                    command=lambda: app.applier.commit()).pack(side="left", padx=(14, 0))
+    ttk.Label(reverse_row, text="3-phase = ABCBA · 4-phase = E1–E4 (independent).",
               foreground=FOUR_PHASE_NOTE_COLOUR).pack(side="left", padx=(10, 0))
 
     # 2. Volume & Response

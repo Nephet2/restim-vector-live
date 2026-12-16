@@ -393,7 +393,7 @@ class VectorApp:
         "speed_linked_variation", "variation_full_speed_percent", "variation_fade_seconds",
         "prostate_phase_step", "controller_enabled", "controller_fine_step", "minimum_radius",
         "speed_threshold", "direction_probability", "mode", "prostate_mode", "prostate_reverse",
-        "prostate_stroke_axis", "prostate_axis_fallback_to_l0", "direct_controller_enabled", "preserve_stroke_range",
+        "three_phase_invert", "prostate_stroke_axis", "prostate_axis_fallback_to_l0", "direct_controller_enabled", "preserve_stroke_range",
         "timing_variation_enabled", "timing_variation_style", "timing_variation_amount",
         "timing_variation_group_multiplier",
         "variety_enabled", "variety_frequency_cycle", "variety_pulse_frequency_cycle",
@@ -548,6 +548,7 @@ class VectorApp:
         self.prostate_mode = tk.StringVar(value=PROSTATE_CLASSIC)
         self.prostate_mode_status = tk.StringVar(value="")
         self.prostate_reverse = tk.BooleanVar(value=False)
+        self.three_phase_invert = tk.BooleanVar(value=False)
         self.prostate_stroke_axis = tk.StringVar(value="L0")
         self.prostate_axis_fallback_to_l0 = tk.BooleanVar(value=True)
         self.prostate_axis_status = tk.StringVar(value="Shared L0")
@@ -1946,6 +1947,7 @@ class VectorApp:
                                   prostate_phase_degrees=self.prostate_phase_degrees.get(),
                                   prostate_mode=prostate_mode,
                                   prostate_reverse=self.prostate_reverse.get(),
+                                  three_phase_invert=self.three_phase_invert.get(),
                                   prostate_stroke_axis=self.prostate_stroke_axis.get(),
                                   prostate_axis_fallback_to_l0=self.prostate_axis_fallback_to_l0.get(),
                                   jitter_enabled=self.jitter_enabled.get(),
@@ -4253,6 +4255,13 @@ class VectorApp:
         finally:
             self._applying_activity_rule = False
 
+    def _lookahead_windows_for_rules(self) -> list[tuple[float, dict]]:
+        if self.timeline.snapshot().get("synced"):
+            return self.timeline.lookahead_windows(horizon=24.0, window_s=8.0, step_s=1.0)
+        if self.mfp_lookahead.verified():
+            return self.mfp_lookahead.lookahead_windows(horizon=24.0, window_s=8.0, step_s=1.0)
+        return []
+
     def _tick_activity_rules(self) -> None:
         try:
             self.activity_rules_engine.min_hold_seconds = max(1.0, float(self.activity_rules_min_hold.get()))
@@ -4260,10 +4269,12 @@ class VectorApp:
             pass
         timeline_snap = self._timeline_or_lookahead_snapshot()
         director_locked = bool(getattr(self, "director_server", None) and self.director_server.guard.status().get("locked"))
+        lookahead_wins = self._lookahead_windows_for_rules() if self.activity_rules_enabled.get() else None
         triggered = self.activity_rules_engine.evaluate(
             timeline_snap,
             enabled=bool(self.activity_rules_enabled.get()),
             director_locked=director_locked,
+            lookahead_windows=lookahead_wins,
         )
         feat = self.activity_rules_engine.last_features
         self.activity_rules_metrics.set(feat.summary() if feat else "Waiting for motion…")

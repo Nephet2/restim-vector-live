@@ -646,10 +646,13 @@ class FunscriptTimeline:
         directions: list[int] = []
         reversal_times: list[float] = []
         dwell_time = 0.0
+        travel_dist = 0.0
         prev_dir = 0
         for (ta, pa), (tb, pb) in zip(points, points[1:]):
             dt = max(1e-6, tb - ta)
-            v = (pb - pa) / dt
+            dp = pb - pa
+            travel_dist += abs(dp)
+            v = dp / dt
             abs_v = abs(v)
             speeds.append(abs_v)
             if abs_v < 0.15:
@@ -663,8 +666,15 @@ class FunscriptTimeline:
         local_min = min(positions)
         local_max = max(positions)
         amplitude = local_max - local_min
+        pos_sorted = sorted(positions)
+        n_pos = len(pos_sorted)
+        p10 = pos_sorted[n_pos // 10] if n_pos else 0.5
+        p90 = pos_sorted[min(n_pos - 1, (n_pos * 9) // 10)] if n_pos else 0.5
+        p_amp = max(0.0, p90 - p10)
+        p_center = (p10 + p90) / 2.0
         mean_pos = sum(positions) / len(positions) if positions else 0.5
-        position_zone = "top" if mean_pos >= 0.65 else ("base" if mean_pos <= 0.35 else "mid")
+        position_zone = "top" if p_center >= 0.55 else ("base" if p_center <= 0.35 else "mid")
+        travel_speed = travel_dist / max(0.1, end - start)
         intervals = [b - a for a, b in zip(reversal_times, reversal_times[1:]) if b > a]
         if len(intervals) >= 2:
             mean_iv = sum(intervals) / len(intervals)
@@ -698,7 +708,9 @@ class FunscriptTimeline:
             "direction": direction,
             "position_range": [round(local_min, 4), round(local_max, 4)],
             "amplitude": round(amplitude, 4),
-            "amplitude_percent": round(amplitude * 100.0, 1),
+            "amplitude_percent": round(p_amp * 100.0, 1),
+            "center_percent": round(p_center * 100.0, 1),
+            "travel_speed_per_second": round(travel_speed, 3),
             "mean_position": round(mean_pos, 4),
             "position_zone": position_zone,
             "focus_region": focus,
@@ -731,6 +743,29 @@ class FunscriptTimeline:
                     return round(ahead, 1)
                 ahead += 0.5
             return None
+
+    def lookahead_windows(
+        self,
+        horizon: float = 24.0,
+        window_s: float = 8.0,
+        step_s: float = 1.0,
+    ) -> list[tuple[float, dict]]:
+        """Sample sliding windows ahead of the current position for scene-boundary scheduling."""
+        with self._lock:
+            if not self._actions:
+                return []
+            pos = self.position_seconds()
+            if pos is None:
+                return []
+            out: list[tuple[float, dict]] = []
+            offset = 0.0
+            step = max(0.5, float(step_s))
+            while offset <= horizon + 1e-9:
+                if pos + offset + 1.0 > self._duration:
+                    break
+                out.append((round(offset, 2), self._window_locked(pos + offset, window_s)))
+                offset += step
+            return out
 
     def snapshot(self) -> dict:
         with self._lock:
