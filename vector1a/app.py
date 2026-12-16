@@ -4224,14 +4224,20 @@ class VectorApp:
             self.activity_rules_engine.reset_state()
             self._save_settings()
 
+        prostate_modes = (PROSTATE_CLASSIC,) + tuple(m.value for m in MotionMode)
+        effect_names = tuple(dict.fromkeys(list(self.EFFECTS) + list(self.DIRECTOR_EVENT_CATALOG.keys())))
         open_activity_rules_editor(
             self.root,
             self.activity_rules_engine.rules,
             spatial_options=tuple(self.PRIMARY_SPATIAL_MODELS.values()),
+            secondary_spatial_options=tuple(self.BOTTOM_FOCUS_PROFILE_NAMES),
+            top_focus_options=tuple(self.TOP_FOCUS_PROFILE_NAMES),
+            prostate_mode_options=prostate_modes,
             texture_options=tuple(self.TEXTURE_PROFILE_NAMES),
             variation_options=tuple(self.VARIATION_PROFILE_NAMES),
             symphony_options=tuple(self.SYMPHONY_MIX_PROFILE_NAMES),
             harmony_options=tuple(HARMONY_LABELS),
+            effect_options=effect_names,
             on_save=_on_save,
         )
 
@@ -4240,6 +4246,14 @@ class VectorApp:
         try:
             if rule.primary_spatial and rule.primary_spatial in SPATIAL_MODELS:
                 self.four_phase_spatial_model.set(rule.primary_spatial)
+            if rule.secondary_spatial and rule.secondary_spatial in self.BOTTOM_FOCUS_PROFILE_NAMES:
+                self.director_bottom_focus.set(rule.secondary_spatial)
+            if rule.top_focus and rule.top_focus in self.TOP_FOCUS_PROFILE_NAMES:
+                self.director_top_focus.set(rule.top_focus)
+            if rule.prostate_mode:
+                valid_pm = {PROSTATE_CLASSIC} | {m.value for m in MotionMode}
+                if rule.prostate_mode in valid_pm:
+                    self.prostate_mode.set(rule.prostate_mode)
             if rule.texture and rule.texture in self._director_texture_profiles:
                 self._apply_director_profile("texture", rule.texture)
             if rule.variation and rule.variation in self._director_variation_profiles:
@@ -4252,6 +4266,11 @@ class VectorApp:
             if rule.prostate_harmony and rule.prostate_harmony in HARMONY_LABELS:
                 self.prostate_harmony_style.set(rule.prostate_harmony)
             self.applier.commit()
+            if rule.entry_effect:
+                try:
+                    self._play_effect({"effect": rule.entry_effect})
+                except Exception:
+                    pass
         finally:
             self._applying_activity_rule = False
 

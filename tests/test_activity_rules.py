@@ -164,3 +164,84 @@ def test_three_phase_invert_mirrors_alpha_beta_without_inverting_output_l0():
     assert abs(s_norm.output_l0 - s_inv.output_l0) < 1e-6
     # 3-phase alpha is mirrored around 0.5!
     assert abs((s_norm.alpha - 0.5) + (s_inv.alpha - 0.5)) < 1e-5
+
+
+def test_energy_band_dwell_filter_and_secondary_spatial_actions():
+    from vector1a.activity_rules import ActivityRule, features_from_window
+
+    now = [200.0]
+    rules = [
+        ActivityRule(
+            name="Edge Hold",
+            min_dwell=35.0,
+            max_dwell=100.0,
+            secondary_spatial="Anal Focus",
+            top_focus="Tip Focus",
+            entry_effect="shiver",
+        ),
+        ActivityRule(
+            name="Peak PIV",
+            min_center=0.0,
+            max_center=48.0,
+            min_travel_speed=0.8,
+            energy_band="challenging+",
+            primary_spatial="Depth spread",
+            secondary_spatial="Prostate Focus",
+            prostate_mode="Classic prostate",
+        ),
+    ]
+    eng = ActivityRuleEngine(
+        rules=rules,
+        lookahead_confirm_seconds=5.0,
+        min_hold_seconds=5.0,
+        clock=lambda: now[0],
+    )
+
+    hold_win = {
+        "activity": "active",
+        "amplitude_percent": 40.0,
+        "center_percent": 50.0,
+        "travel_speed_per_second": 0.9,
+        "dwell_ratio": 0.45,
+        "energy_score": 30.0,
+        "energy_band": "moderate",
+    }
+    peak_piv_win = {
+        "activity": "active",
+        "amplitude_percent": 85.0,
+        "center_percent": 42.0,
+        "travel_speed_per_second": 2.1,
+        "dwell_ratio": 0.05,
+        "energy_score": 82.0,
+        "energy_band": "testing",
+    }
+
+    f_peak = features_from_window(peak_piv_win)
+    assert f_peak is not None
+    assert f_peak.energy_band == "testing"
+    assert f_peak.dwell_percent == 5.0
+    assert "Energy testing" in f_peak.summary()
+
+    snap = {"synced": True, "source": "timeline", "now": hold_win, "next_10_seconds": hold_win}
+    r1 = eng.evaluate(snap, enabled=True, lookahead_windows=[(float(i), hold_win) for i in range(8)])
+    assert r1 is not None
+    assert r1.name == "Edge Hold"
+    assert r1.secondary_spatial == "Anal Focus"
+    assert r1.top_focus == "Tip Focus"
+    assert r1.entry_effect == "shiver"
+
+    # Staying in Edge Hold does NOT re-trigger the rule (entry_effect fires only once)
+    now[0] += 10.0
+    assert eng.evaluate(snap, enabled=True, lookahead_windows=[(float(i), hold_win) for i in range(8)]) is None
+
+    # Switching into Peak PIV matches challenging+ and sets Prostate Focus
+    r2 = eng.evaluate(
+        {"synced": True, "source": "timeline", "now": peak_piv_win, "next_10_seconds": peak_piv_win},
+        enabled=True,
+        lookahead_windows=[(float(i), peak_piv_win) for i in range(8)],
+    )
+    assert r2 is not None
+    assert r2.name == "Peak PIV"
+    assert r2.secondary_spatial == "Prostate Focus"
+    assert r2.prostate_mode == "Classic prostate"
+

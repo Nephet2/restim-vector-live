@@ -1,10 +1,11 @@
 """Funscript waveform-pattern activity detection and Semantic Profile rule engine.
 
-Uses 10th-90th percentile (p10/p90) amplitude and center plus stroke-travel speed
-so single-stroke outliers do not skew detection. With a verified 60 s lookahead
-(loaded funscript or v107 MFP lookahead axis), confirms scene transitions in the
-future buffer and schedules switches to land on the exact scene boundary. Falls
-back seamlessly to a 10 s trailing live L0 window when lookahead is unavailable.
+Uses 10th-90th percentile (p10/p90) amplitude and center, stroke-travel speed,
+dwell %, and script-normalized energy band so single-stroke outliers do not skew
+detection. With a verified 60 s lookahead (loaded funscript or v107 MFP lookahead
+axis), confirms scene transitions in the future buffer and schedules switches to
+land on the exact scene boundary. Falls back seamlessly to an 8 s trailing live
+L0 window when lookahead is unavailable.
 """
 from __future__ import annotations
 
@@ -17,6 +18,17 @@ from typing import Any, Callable
 POSITION_ZONES = ("any", "top", "mid", "base")
 REGULARITIES = ("any", "steady", "moderate", "irregular")
 TRENDS = ("any", "building", "steady", "easing")
+ENERGY_BANDS = ("any", "relaxing", "moderate", "challenging", "testing", "challenging+")
+
+
+def _band_for_score(score: float) -> str:
+    if score < 25.0:
+        return "relaxing"
+    if score < 50.0:
+        return "moderate"
+    if score < 75.0:
+        return "challenging"
+    return "testing"
 
 
 @dataclass(frozen=True)
@@ -31,16 +43,23 @@ class WaveformFeatures:
     period_cv: float
     regularity: str
     dwell_ratio: float
+    energy_score: float           # 0-100 script-normalized energy
+    energy_band: str              # relaxing | moderate | challenging | testing
     trend: str
     activity: str
     source: str  # "timeline", "lookahead", or "live_l0"
+
+    @property
+    def dwell_percent(self) -> float:
+        return round(self.dwell_ratio * 100.0, 1)
 
     def summary(self) -> str:
         if self.activity != "active":
             return f"{self.activity.capitalize()} ({self.source})"
         return (
             f"Amp {self.amplitude_percent:.0f}% · Ctr {self.center_percent:.0f}% · "
-            f"Spd {self.travel_speed:.2f}/s · {self.regularity.capitalize()} ({self.source})"
+            f"Spd {self.travel_speed:.2f}/s · Dwell {self.dwell_percent:.0f}% · "
+            f"Energy {self.energy_band} ({self.energy_score:.0f}) · {self.source}"
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -57,16 +76,23 @@ class ActivityRule:
     max_center: float = 100.0
     min_travel_speed: float = 0.0
     max_travel_speed: float = 10.0
+    min_dwell: float = 0.0        # 0-100% of window spent near standstill
+    max_dwell: float = 100.0
+    energy_band: str = "any"      # any | relaxing | moderate | challenging | testing | challenging+
     min_speed: float = 0.0        # reversals/s (kept for backwards compatibility)
     max_speed: float = 10.0
     position_zone: str = "any"
     regularity: str = "any"
     trend: str = "any"
     primary_spatial: str = ""
+    secondary_spatial: str = ""   # Bottom Focus (Bottom Full / Sweep / Prostate / Anal / Perineum)
+    top_focus: str = ""           # Top Focus (Top Full / Tip / Shaft / Base)
+    prostate_mode: str = ""       # Classic prostate | Mode 1..4
     texture: str = ""
     variation: str = ""
     symphony_mix: str = ""
     prostate_harmony: str = ""
+    entry_effect: str = ""        # Optional one-shot effect fired once when entering this rule
 
     def matches(self, f: WaveformFeatures) -> bool:
         if not self.enabled or f.activity != "active":
@@ -77,6 +103,14 @@ class ActivityRule:
             return False
         if not (self.min_travel_speed - 1e-6 <= f.travel_speed <= self.max_travel_speed + 1e-6):
             return False
+        if not (self.min_dwell - 1e-6 <= f.dwell_percent <= self.max_dwell + 1e-6):
+            return False
+        if self.energy_band != "any":
+            if self.energy_band == "challenging+":
+                if f.energy_band not in ("challenging", "testing"):
+                    return False
+            elif f.energy_band != self.energy_band:
+                return False
         if not (self.min_speed - 1e-6 <= f.reversal_rate <= self.max_speed + 1e-6):
             return False
         if self.position_zone != "any" and f.position_zone != self.position_zone:
@@ -92,10 +126,14 @@ class ActivityRule:
     def has_actions(self) -> bool:
         return any((
             self.primary_spatial,
+            self.secondary_spatial,
+            self.top_focus,
+            self.prostate_mode,
             self.texture,
             self.variation,
             self.symphony_mix,
             self.prostate_harmony,
+            self.entry_effect,
         ))
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,12 +157,17 @@ class ActivityRule:
         trend = str(raw.get("trend", "any")).strip().lower()
         if trend not in TRENDS:
             trend = "any"
+        eband = str(raw.get("energy_band", "any")).strip().lower()
+        if eband not in ENERGY_BANDS:
+            eband = "any"
         min_amp = _flt("min_amplitude", 5.0, 0.0, 100.0)
         max_amp = max(min_amp, _flt("max_amplitude", 100.0, 0.0, 100.0))
         min_ctr = _flt("min_center", 0.0, 0.0, 100.0)
         max_ctr = max(min_ctr, _flt("max_center", 100.0, 0.0, 100.0))
         min_trv = _flt("min_travel_speed", 0.0, 0.0, 20.0)
         max_trv = max(min_trv, _flt("max_travel_speed", 10.0, 0.0, 20.0))
+        min_dwl = _flt("min_dwell", 0.0, 0.0, 100.0)
+        max_dwl = max(min_dwl, _flt("max_dwell", 100.0, 0.0, 100.0))
         min_spd = _flt("min_speed", 0.0, 0.0, 20.0)
         max_spd = max(min_spd, _flt("max_speed", 10.0, 0.0, 20.0))
         return cls(
@@ -136,21 +179,28 @@ class ActivityRule:
             max_center=max_ctr,
             min_travel_speed=min_trv,
             max_travel_speed=max_trv,
+            min_dwell=min_dwl,
+            max_dwell=max_dwl,
+            energy_band=eband,
             min_speed=min_spd,
             max_speed=max_spd,
             position_zone=zone,
             regularity=reg,
             trend=trend,
             primary_spatial=str(raw.get("primary_spatial", "") or "").strip(),
+            secondary_spatial=str(raw.get("secondary_spatial", "") or "").strip(),
+            top_focus=str(raw.get("top_focus", "") or "").strip(),
+            prostate_mode=str(raw.get("prostate_mode", "") or "").strip(),
             texture=str(raw.get("texture", "") or "").strip(),
             variation=str(raw.get("variation", "") or "").strip(),
             symphony_mix=str(raw.get("symphony_mix", "") or "").strip(),
             prostate_harmony=str(raw.get("prostate_harmony", "") or "").strip(),
+            entry_effect=str(raw.get("entry_effect", "") or "").strip(),
         )
 
 
 def default_activity_rules() -> list[ActivityRule]:
-    """Calibrated starter rules (HJ/BJ vs PIV with 48-55% center deadband)."""
+    """Calibrated starter rules (HJ/BJ vs PIV with 48-55% deadband + Energy peak layer)."""
     return [
         ActivityRule(
             name="Slow / Tease (HJ/BJ)",
@@ -162,6 +212,7 @@ def default_activity_rules() -> list[ActivityRule]:
             min_travel_speed=0.0,
             max_travel_speed=0.8,
             primary_spatial="Moving focus",
+            secondary_spatial="Bottom Sweep",
             texture="Smooth",
             symphony_mix="Velvet Drift",
         ),
@@ -175,8 +226,24 @@ def default_activity_rules() -> list[ActivityRule]:
             min_travel_speed=0.0,
             max_travel_speed=10.0,
             primary_spatial="Moving focus",
+            secondary_spatial="Bottom Sweep",
             texture="Smooth",
             symphony_mix="Velvet Drift",
+        ),
+        ActivityRule(
+            name="Peak Climax (PIV)",
+            enabled=True,
+            min_amplitude=5.0,
+            max_amplitude=100.0,
+            min_center=0.0,
+            max_center=48.0,
+            min_travel_speed=0.8,
+            max_travel_speed=10.0,
+            energy_band="testing",
+            primary_spatial="Depth spread",
+            secondary_spatial="Prostate Focus",
+            texture="Rough",
+            symphony_mix="Kinetic Pulse",
         ),
         ActivityRule(
             name="Full Stroke (PIV)",
@@ -187,9 +254,11 @@ def default_activity_rules() -> list[ActivityRule]:
             max_center=48.0,
             min_travel_speed=0.8,
             max_travel_speed=10.0,
+            energy_band="any",
             primary_spatial="Depth spread",
-            texture="Rough",
-            symphony_mix="Kinetic Pulse",
+            secondary_spatial="Bottom Full",
+            texture="Smooth",
+            symphony_mix="Balanced Classic",
         ),
     ]
 
@@ -226,6 +295,8 @@ def features_from_window(
         "steady" if period_cv <= 0.28 else ("moderate" if period_cv <= 0.55 else "irregular")
     ))
     dwell = float(window.get("dwell_ratio", 0.0))
+    energy_score = float(window.get("energy_score", 0.0))
+    energy_band = str(window.get("energy_band") or _band_for_score(energy_score)).strip().lower()
     return WaveformFeatures(
         amplitude_percent=round(amp_pct, 1),
         center_percent=round(ctr_pct, 1),
@@ -237,6 +308,8 @@ def features_from_window(
         period_cv=round(period_cv, 3),
         regularity=regularity,
         dwell_ratio=round(dwell, 3),
+        energy_score=round(energy_score, 1),
+        energy_band=energy_band,
         trend=str(trend or "steady/mixed"),
         activity=activity,
         source=source,
@@ -249,6 +322,7 @@ class LiveL0Analyzer:
     def __init__(self, window_seconds: float = 8.0) -> None:
         self._window_seconds = max(3.0, float(window_seconds))
         self._samples: deque[tuple[float, float]] = deque()
+        self._seen_peak_speed: float = 2.0
 
     def observe(self, value: float, now: float) -> None:
         v = min(1.0, max(0.0, float(value)))
@@ -259,6 +333,7 @@ class LiveL0Analyzer:
 
     def clear(self) -> None:
         self._samples.clear()
+        self._seen_peak_speed = 2.0
 
     def features(self, now: float) -> WaveformFeatures | None:
         start = now - self._window_seconds
@@ -270,7 +345,7 @@ class LiveL0Analyzer:
             last_v = pts[-1][1]
             return WaveformFeatures(
                 0.0, round(last_v * 100.0, 1), 0.0, 0.0, 0.0, last_v, "mid", 0.0,
-                "steady", 1.0, "steady/mixed", "lull", "live_l0",
+                "steady", 1.0, 0.0, "relaxing", "steady/mixed", "lull", "live_l0",
             )
         positions = [v for _, v in pts]
         speeds: list[float] = []
@@ -310,8 +385,14 @@ class LiveL0Analyzer:
         regularity = "steady" if period_cv <= 0.28 else ("moderate" if period_cv <= 0.55 else "irregular")
         mean_speed = sum(speeds) / len(speeds) if speeds else 0.0
         travel_speed = travel_dist / span
+        self._seen_peak_speed = max(self._seen_peak_speed, travel_speed)
         rev_rate = len(reversal_times) / span
         dwell_ratio = min(1.0, max(0.0, dwell_time / span))
+        speed_norm = min(1.0, travel_speed / max(0.5, self._seen_peak_speed * 0.85))
+        amp_norm = min(1.0, p_amp / 0.85)
+        rev_norm = min(1.0, rev_rate / 2.5)
+        energy_score = 100.0 * (0.55 * speed_norm + 0.30 * amp_norm + 0.15 * rev_norm)
+        energy_band = _band_for_score(energy_score)
         activity = "lull" if (travel_speed < 0.02 and p_amp < 0.04) else (
             "hold" if (travel_speed < 0.05 and p_amp < 0.05) else "active"
         )
@@ -334,6 +415,8 @@ class LiveL0Analyzer:
             period_cv=round(period_cv, 3),
             regularity=regularity,
             dwell_ratio=round(dwell_ratio, 3),
+            energy_score=round(energy_score, 1),
+            energy_band=energy_band,
             trend=trend,
             activity=activity,
             source="live_l0",
@@ -503,7 +586,6 @@ class ActivityRuleEngine:
                 self._scheduled_at = t + wait_s
                 self.last_status = f"Scheduled → {target_rule.name} in {wait_s:.1f}s"
                 return None
-            # No confirmed transition in lookahead -> keep current
             self._scheduled_rule = None
             self._scheduled_at = None
             self.last_status = (
@@ -566,20 +648,24 @@ def open_activity_rules_editor(
     rules: list[ActivityRule],
     *,
     spatial_options: tuple[str, ...],
+    secondary_spatial_options: tuple[str, ...] = (),
+    top_focus_options: tuple[str, ...] = (),
+    prostate_mode_options: tuple[str, ...] = (),
     texture_options: tuple[str, ...],
     variation_options: tuple[str, ...],
     symphony_options: tuple[str, ...],
     harmony_options: tuple[str, ...],
+    effect_options: tuple[str, ...] = (),
     on_save: Callable[[list[ActivityRule]], None],
 ) -> None:
-    """Open a clean Tk dialog for editing ordered Activity Auto-Switch rules."""
+    """Open a horizontally & vertically scrollable Tk dialog for Activity Auto-Switch rules."""
     import tkinter as tk
     from tkinter import ttk
 
     win = tk.Toplevel(parent)
     win.title("Activity Auto-Switch Rules")
-    win.geometry("1180x480")
-    win.minsize(980, 360)
+    win.geometry("1340x520")
+    win.minsize(960, 380)
     win.transient(parent)
 
     working: list[ActivityRule] = [ActivityRule(**r.to_dict()) for r in rules]
@@ -587,20 +673,27 @@ def open_activity_rules_editor(
     ttk.Label(
         win,
         text=(
-            "Rules are checked top-to-bottom using p10-p90 Amplitude %, Center %, and Travel Speed (/s). "
-            "Leave a profile blank to keep it unchanged. Gaps between Center % ranges act as a deadband."
+            "Rules are checked top-to-bottom using p10-p90 Amp %, Center %, Travel /s, Dwell %, and script-normalized Energy. "
+            "Leave an action blank to keep it unchanged; scroll right for more action columns."
         ),
         foreground="#4b5563",
     ).pack(anchor="w", padx=12, pady=(10, 6))
 
-    canvas = tk.Canvas(win, highlightthickness=0)
-    scroll = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
+    table_wrap = ttk.Frame(win)
+    table_wrap.pack(side="top", fill="both", expand=True, padx=12)
+    table_wrap.rowconfigure(0, weight=1)
+    table_wrap.columnconfigure(0, weight=1)
+
+    canvas = tk.Canvas(table_wrap, highlightthickness=0)
+    vscroll = ttk.Scrollbar(table_wrap, orient="vertical", command=canvas.yview)
+    hscroll = ttk.Scrollbar(table_wrap, orient="horizontal", command=canvas.xview)
     rows_frame = ttk.Frame(canvas)
     rows_frame.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
     canvas.create_window((0, 0), window=rows_frame, anchor="nw")
-    canvas.configure(yscrollcommand=scroll.set)
-    canvas.pack(side="top", fill="both", expand=True, padx=12)
-    scroll.place(in_=canvas, relx=1.0, rely=0.0, relheight=1.0, anchor="ne")
+    canvas.configure(yscrollcommand=vscroll.set, xscrollcommand=hscroll.set)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    vscroll.grid(row=0, column=1, sticky="ns")
+    hscroll.grid(row=1, column=0, sticky="ew")
 
     row_vars: list[dict[str, Any]] = []
 
@@ -616,20 +709,28 @@ def open_activity_rules_editor(
                 "max_center": rv["max_ctr"].get(),
                 "min_travel_speed": rv["min_trv"].get(),
                 "max_travel_speed": rv["max_trv"].get(),
+                "min_dwell": rv["min_dwl"].get(),
+                "max_dwell": rv["max_dwl"].get(),
+                "energy_band": rv["energy"].get(),
                 "regularity": rv["reg"].get(),
                 "trend": rv["trend"].get(),
                 "primary_spatial": rv["spatial"].get(),
+                "secondary_spatial": rv["sec_spatial"].get(),
+                "top_focus": rv["top_focus"].get(),
+                "prostate_mode": rv["prostate_mode"].get(),
                 "texture": rv["texture"].get(),
                 "variation": rv["variation"].get(),
                 "symphony_mix": rv["symphony"].get(),
                 "prostate_harmony": rv["harmony"].get(),
+                "entry_effect": rv["effect"].get(),
             }))
         return out
 
     headers = (
-        "On", "Rule name", "Amp % (min–max)", "Center % (min–max)", "Travel /s (min–max)",
-        "Rhythm", "Trend",
-        "Primary Spatial", "Texture", "Variation", "Symphony Mix", "Prostate Harmony", "",
+        "On", "Rule name",
+        "Amp %", "Center %", "Travel /s", "Dwell %", "Energy", "Rhythm", "Trend",
+        "Primary Spatial", "Secondary Spatial", "Top Focus", "Prostate Mode",
+        "Texture", "Variation", "Symphony Mix", "Prostate Harmony", "Entry Effect", "",
     )
 
     def _rebuild() -> None:
@@ -641,10 +742,14 @@ def open_activity_rules_editor(
                 row=0, column=c, sticky="w", padx=3, pady=(0, 4)
             )
         sp_vals = ("",) + tuple(spatial_options)
+        sec_vals = ("",) + tuple(secondary_spatial_options)
+        tf_vals = ("",) + tuple(top_focus_options)
+        pm_vals = ("",) + tuple(prostate_mode_options)
         tx_vals = ("",) + tuple(texture_options)
         va_vals = ("",) + tuple(variation_options)
         sy_vals = ("",) + tuple(symphony_options)
         ha_vals = ("",) + tuple(harmony_options)
+        fx_vals = ("",) + tuple(effect_options)
 
         for idx, rule in enumerate(working, start=1):
             rv = {
@@ -656,35 +761,52 @@ def open_activity_rules_editor(
                 "max_ctr": tk.StringVar(value=f"{rule.max_center:g}"),
                 "min_trv": tk.StringVar(value=f"{rule.min_travel_speed:g}"),
                 "max_trv": tk.StringVar(value=f"{rule.max_travel_speed:g}"),
+                "min_dwl": tk.StringVar(value=f"{rule.min_dwell:g}"),
+                "max_dwl": tk.StringVar(value=f"{rule.max_dwell:g}"),
+                "energy": tk.StringVar(value=rule.energy_band),
                 "reg": tk.StringVar(value=rule.regularity),
                 "trend": tk.StringVar(value=rule.trend),
                 "spatial": tk.StringVar(value=rule.primary_spatial),
+                "sec_spatial": tk.StringVar(value=rule.secondary_spatial),
+                "top_focus": tk.StringVar(value=rule.top_focus),
+                "prostate_mode": tk.StringVar(value=rule.prostate_mode),
                 "texture": tk.StringVar(value=rule.texture),
                 "variation": tk.StringVar(value=rule.variation),
                 "symphony": tk.StringVar(value=rule.symphony_mix),
                 "harmony": tk.StringVar(value=rule.prostate_harmony),
+                "effect": tk.StringVar(value=rule.entry_effect),
             }
             row_vars.append(rv)
             ttk.Checkbutton(rows_frame, variable=rv["enabled"]).grid(row=idx, column=0, padx=2, pady=2)
             ttk.Entry(rows_frame, textvariable=rv["name"], width=18).grid(row=idx, column=1, padx=2, pady=2)
 
-            for col, (lo_k, hi_k) in ((2, ("min_amp", "max_amp")), (3, ("min_ctr", "max_ctr")), (4, ("min_trv", "max_trv"))):
+            for col, (lo_k, hi_k) in (
+                (2, ("min_amp", "max_amp")),
+                (3, ("min_ctr", "max_ctr")),
+                (4, ("min_trv", "max_trv")),
+                (5, ("min_dwl", "max_dwl")),
+            ):
                 f = ttk.Frame(rows_frame)
                 f.grid(row=idx, column=col, padx=2, pady=2)
                 ttk.Entry(f, textvariable=rv[lo_k], width=4).pack(side="left")
                 ttk.Label(f, text="–").pack(side="left")
                 ttk.Entry(f, textvariable=rv[hi_k], width=4).pack(side="left")
 
-            ttk.Combobox(rows_frame, textvariable=rv["reg"], values=REGULARITIES, state="readonly", width=9).grid(row=idx, column=5, padx=2)
-            ttk.Combobox(rows_frame, textvariable=rv["trend"], values=TRENDS, state="readonly", width=8).grid(row=idx, column=6, padx=2)
-            ttk.Combobox(rows_frame, textvariable=rv["spatial"], values=sp_vals, state="readonly", width=13).grid(row=idx, column=7, padx=2)
-            ttk.Combobox(rows_frame, textvariable=rv["texture"], values=tx_vals, state="readonly", width=10).grid(row=idx, column=8, padx=2)
-            ttk.Combobox(rows_frame, textvariable=rv["variation"], values=va_vals, state="readonly", width=10).grid(row=idx, column=9, padx=2)
-            ttk.Combobox(rows_frame, textvariable=rv["symphony"], values=sy_vals, state="readonly", width=14).grid(row=idx, column=10, padx=2)
-            ttk.Combobox(rows_frame, textvariable=rv["harmony"], values=ha_vals, state="readonly", width=14).grid(row=idx, column=11, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["energy"], values=ENERGY_BANDS, state="readonly", width=11).grid(row=idx, column=6, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["reg"], values=REGULARITIES, state="readonly", width=9).grid(row=idx, column=7, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["trend"], values=TRENDS, state="readonly", width=8).grid(row=idx, column=8, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["spatial"], values=sp_vals, state="readonly", width=13).grid(row=idx, column=9, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["sec_spatial"], values=sec_vals, state="readonly", width=14).grid(row=idx, column=10, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["top_focus"], values=tf_vals, state="readonly", width=12).grid(row=idx, column=11, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["prostate_mode"], values=pm_vals, state="readonly", width=18).grid(row=idx, column=12, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["texture"], values=tx_vals, state="readonly", width=10).grid(row=idx, column=13, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["variation"], values=va_vals, state="readonly", width=10).grid(row=idx, column=14, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["symphony"], values=sy_vals, state="readonly", width=14).grid(row=idx, column=15, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["harmony"], values=ha_vals, state="readonly", width=14).grid(row=idx, column=16, padx=2)
+            ttk.Combobox(rows_frame, textvariable=rv["effect"], values=fx_vals, state="readonly", width=14).grid(row=idx, column=17, padx=2)
 
             act_f = ttk.Frame(rows_frame)
-            act_f.grid(row=idx, column=12, padx=2)
+            act_f.grid(row=idx, column=18, padx=2)
             i0 = idx - 1
             ttk.Button(act_f, text="↑", width=2, command=lambda i=i0: _move(i, -1)).pack(side="left")
             ttk.Button(act_f, text="↓", width=2, command=lambda i=i0: _move(i, 1)).pack(side="left")
