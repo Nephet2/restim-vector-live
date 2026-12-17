@@ -245,3 +245,79 @@ def test_energy_band_dwell_filter_and_secondary_spatial_actions():
     assert r2.secondary_spatial == "Prostate Focus"
     assert r2.prostate_mode == "Classic prostate"
 
+
+def test_narration_cue_is_plain_english_without_settings_or_numbers():
+    import re
+    now = [300.0]
+    eng = ActivityRuleEngine(
+        lookahead_confirm_seconds=5.0,
+        min_hold_seconds=5.0,
+        clock=lambda: now[0],
+    )
+    hj_win = {
+        "activity": "active",
+        "amplitude_percent": 35.0,
+        "center_percent": 68.0,
+        "travel_speed_per_second": 0.6,
+        "dwell_ratio": 0.40,
+        "energy_score": 40.0,
+        "energy_band": "moderate",
+    }
+    piv_win = {
+        "activity": "active",
+        "amplitude_percent": 85.0,
+        "center_percent": 42.0,
+        "travel_speed_per_second": 2.2,
+        "dwell_ratio": 0.05,
+        "energy_score": 82.0,
+        "energy_band": "testing",
+    }
+    snap = {"synced": True, "source": "mfp_lookahead_axis", "now": hj_win,
+            "next_10_seconds": hj_win, "next_30_seconds": {"energy_trend": "building"}}
+    # Activate HJ first
+    eng.evaluate(snap, enabled=True, lookahead_windows=[(float(i), hj_win) for i in range(8)])
+    # Now Peak PIV is coming up 6 s ahead
+    now[0] += 8.0
+    wins_ahead = [(float(i), hj_win) for i in range(6)] + [(float(i), piv_win) for i in range(6, 14)]
+    eng.evaluate(snap, enabled=True, lookahead_windows=wins_ahead)
+    st = eng.status_dict()
+    cue = st["narration_cue"]
+    assert "Current feel:" in cue
+    assert "Shifting soon into" in cue
+    assert st["scheduled_in_seconds"] is not None
+    # Must not contain numbers or Vector setting names that would trip Gwendolyn's narration filter
+    assert not re.search(r"\d", cue)
+    for forbidden in ("texture", "symphony", "velvet drift", "kinetic pulse", "vector", "prostate focus"):
+        assert forbidden not in cue.lower()
+
+    # Arbitrarily named custom rule MUST still produce an upcoming cue for Gwendolyn!
+    from vector1a.activity_rules import ActivityRule
+    custom_eng = ActivityRuleEngine(
+        rules=[
+            ActivityRule(name="Rule A", min_center=55.0, primary_spatial="Moving focus"),
+            ActivityRule(name="My Custom Rule 5", max_center=35.0, primary_spatial="Depth spread"),
+        ],
+        lookahead_confirm_seconds=5.0,
+        min_hold_seconds=5.0,
+        clock=lambda: now[0],
+    )
+    low_grind = {
+        "activity": "active",
+        "amplitude_percent": 30.0,
+        "center_percent": 22.0,
+        "travel_speed_per_second": 1.1,
+        "dwell_ratio": 0.10,
+        "energy_score": 55.0,
+        "energy_band": "challenging",
+    }
+    custom_eng.evaluate(snap, enabled=True, lookahead_windows=[(float(i), hj_win) for i in range(8)])
+    now[0] += 8.0
+    wins_custom = [(float(i), hj_win) for i in range(5)] + [(float(i), low_grind) for i in range(5, 13)]
+    custom_eng.evaluate(snap, enabled=True, lookahead_windows=wins_custom)
+    custom_cue = custom_eng.status_dict()["narration_cue"]
+    assert "Shifting soon into" in custom_cue
+    assert "deep, low grinding rhythm" in custom_cue
+    assert not re.search(r"\d", custom_cue)
+
+
+

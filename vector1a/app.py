@@ -86,6 +86,7 @@ from .activity_rules import (
 )
 from .timeline import FunscriptTimeline
 from .media_clock import find_matching_events_file
+from .event_planner import DENSITY_CHOICES as EVENT_PLAN_DENSITIES, EventPlan, plan_funscript_events
 from .direct_player import DEOVR, DirectPlayerInput, HERESPHERE, MFP
 from .passage import PassageController, PassagePlan
 from .passage_ui import add_passage_controls
@@ -343,7 +344,8 @@ class VectorApp:
         "direct_deovr_host", "direct_deovr_port",
         "timeline_script_libraries", "timeline_auto_load_script", "timeline_clock_source", "timeline_interpolation",
         "timeline_events_enabled", "timeline_auto_load_events", "mfp_lookahead_axis",
-        "activity_rules_enabled", "activity_rules_min_hold",
+        "timeline_auto_plan_events", "timeline_auto_plan_density",
+        "activity_rules_enabled", "activity_rules_min_hold", "activity_rules_allow_with_director",
         "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent", "l0_sync_trim_ms",
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
@@ -798,6 +800,7 @@ class VectorApp:
         self.activity_rules_engine = ActivityRuleEngine()
         self.activity_rules_enabled = tk.BooleanVar(value=False)
         self.activity_rules_min_hold = tk.DoubleVar(value=12.0)
+        self.activity_rules_allow_with_director = tk.BooleanVar(value=True)
         self.activity_rules_status = tk.StringVar(value="Auto-switch off")
         self.activity_rules_metrics = tk.StringVar(value="Waiting for motion…")
         self._applying_activity_rule = False
@@ -834,9 +837,13 @@ class VectorApp:
         self.timeline_auto_load_script = tk.BooleanVar(value=True)
         self.timeline_events_enabled = tk.BooleanVar(value=True)
         self.timeline_auto_load_events = tk.BooleanVar(value=True)
+        self.timeline_auto_plan_events = tk.BooleanVar(value=False)
+        self.timeline_auto_plan_density = tk.StringVar(value="Balanced")
         self.timeline_events_file_display = tk.StringVar(value="None loaded")
         self.timeline_events_status_display = tk.StringVar(value="Events: no file loaded")
         self._last_auto_events_media: str | None = None
+        self._event_plan: EventPlan | None = None
+        self._last_arc_script_file: str | None = None
         self._four_phase_last_l0 = 0.5
         self._four_phase_direction = 1
         self._outgoing_volume_lock = threading.Lock()
@@ -1140,6 +1147,37 @@ class VectorApp:
                 "Shifts the whole channel in time (−500 to +500 ms within look-ahead).\n"
                 "Positive (+ ms) delays a section's entrance; negative (− ms) anticipates ahead."
             )),
+            ("Unified Conductor", (
+                "UNIFIED CONDUCTOR — PLAY YOUR FUNSCRIPT WITH AN ORCHESTRATED TWIST\n\n"
+                "The Unified Conductor coordinates two standalone Vector features (no AI Director\n"
+                "required!) so your usual funscripts automatically evolve in feel, spatial focus,\n"
+                "and accent events across the whole video:\n\n"
+                "1. Whole-Script Event Auto-Planner (Session & Connections → Funscript & Media Player Sync)\n"
+                "• Load a .funscript (or let Auto-load matching funscript load it from VLC/MPC/MPV).\n"
+                "• Pick a density (Sparse / Balanced / Active) and click 'Auto-plan events' — or tick\n"
+                "  'Auto-plan when no .events.yml found' to plan automatically on every new video.\n"
+                "• Tick 'Enable timeline events' so the planned events play live on the media clock.\n"
+                "• Vector analyzes the full script in <0.5 s and places well-spaced Custom Events\n"
+                "  (breath, heartbeat, caress, mcb_intensity_build, mcb_throb, shiver, tap_tap) at\n"
+                "  calm stretches, builds, post-pause resumptions, and peaks.\n"
+                "• Hand-authored .events.yml files are never overwritten. Click 'Save .events.yml…'\n"
+                "  to export an auto-plan if you want to edit it in Edger's Event Builder.\n\n"
+                "2. Activity Auto-Switch (Automation & Input → Activity Auto-Switch)\n"
+                "• Tick 'Enable automatic Semantic Profile switching'.\n"
+                "• Vector tracks p10–p90 Amplitude %, Center %, Travel Speed (/s), Dwell %, and\n"
+                "  script-normalized Energy band to switch Primary Spatial (Moving focus ↔ Depth\n"
+                "  spread), Secondary Spatial (Bottom Sweep ↔ Prostate Focus), Texture (Smooth ↔\n"
+                "  Rough), Symphony Mix, Prostate Harmony, and optional one-shot Entry Effects.\n"
+                "• With a loaded funscript or v107's 60 s SLR lookahead (A1), switches are confirmed\n"
+                "  ahead in the future buffer and land right on the scene boundary.\n"
+                "• Click 'Edit rules…' to customize thresholds, reorder rules, or add your own.\n"
+                "  Any manual profile change pauses auto-switching for 120 s.\n\n"
+                "3. Optional AI Director / Gwendolyn Co-Pilot\n"
+                "• Standalone users need nothing else. If you also run an AI Director (e.g. Gwendolyn),\n"
+                "  leave 'Allow with Gwendolyn (co-pilot)' ticked: Vector exposes plain-English cues\n"
+                "  and conductor timing on /v1/state (orchestra, timeline_events, activity_rules)\n"
+                "  so narration and ±15% level moves harmonize with your funscript instead of clashing."
+            )),
         ]
         if self._help_window is not None and self._help_window.window.winfo_exists():
             self._help_window.focus_tab(tab_index)
@@ -1160,6 +1198,9 @@ class VectorApp:
 
     def show_pulse_guide(self) -> None:
         self._open_help_tab(4)
+
+    def show_conductor_guide(self) -> None:
+        self._open_help_tab(5)
 
     def _build(self) -> None:
         self.root.columnconfigure(0, weight=1)
@@ -2434,7 +2475,13 @@ class VectorApp:
             },
             "future": self.engine.director_forecast(),
             "timeline": self._timeline_or_lookahead_snapshot(),
-            "activity_rules": self.activity_rules_engine.status_dict(),
+            "timeline_events": self._timeline_events_state(),
+            "activity_rules": self._activity_rules_state_for_director(),
+            "orchestra": (
+                self._event_plan.orchestra_cue(self.timeline.position_seconds())
+                if getattr(self, "_event_plan", None) is not None
+                else {"available": False}
+            ),
             "custom_events": self._director_event_state(),
             "semantic": {
                 "texture": self._active_director_profile("texture"),
@@ -2577,6 +2624,7 @@ class VectorApp:
         pos_s = self.timeline.position_seconds()
         media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
         source = self.event_engine.loaded.source_path or ""
+        next_s, next_name = self.event_engine.next_event_in_seconds(media_ms)
         return {
             "enabled": bool(self.timeline_events_enabled.get()),
             "loaded": bool(source),
@@ -2584,6 +2632,8 @@ class VectorApp:
             "event_count": self.event_engine.event_count,
             "step_count": self.event_engine.step_count,
             "active": self.event_engine.active_event_names(media_ms),
+            "next_event_in_seconds": next_s,
+            "next_event_name": next_name,
         }
 
     def _set_timeline_events(self, body: dict) -> tuple[int, dict]:
@@ -2726,9 +2776,28 @@ class VectorApp:
                 keep.append(held)
         self._held_effects = keep
 
+    def _activity_rules_state_for_director(self) -> dict:
+        state = self.activity_rules_engine.status_dict()
+        plan = getattr(self, "_event_plan", None)
+        if plan is not None:
+            arc_cue = plan.narration_arc_cue(self.timeline.position_seconds())
+            if arc_cue:
+                base = str(state.get("narration_cue") or "").strip()
+                state["narration_cue"] = f"{base} {arc_cue}".strip() if base else arc_cue
+        return state
+
     def _timeline_or_lookahead_snapshot(self) -> dict:
         """A locked funscript wins; otherwise a verified MFP lookahead axis stands in (v107)."""
         snap = self.timeline.snapshot()
+        plan = getattr(self, "_event_plan", None)
+        if snap.get("loaded") and plan is not None:
+            snap = {
+                **snap,
+                "script_analysis": plan.script_analysis(
+                    snap.get("position_seconds"),
+                    clock_basis=str(snap.get("clock_source") or "timeline"),
+                ),
+            }
         if snap.get("synced"):
             return snap
         lookahead = getattr(self, "mfp_lookahead", None)
@@ -3428,19 +3497,92 @@ class VectorApp:
         self._refresh_output_config()
         self._save_settings()
 
+    def _ensure_script_arc_plan(self) -> EventPlan | None:
+        if not self.timeline.loaded:
+            self._event_plan = None
+            self._last_arc_script_file = None
+            return None
+        meta = self.timeline.metadata()
+        script_file = str(meta.get("file") or "")
+        density = self.timeline_auto_plan_density.get()
+        if self._event_plan is not None and self._last_arc_script_file == f"{script_file}|{density}":
+            return self._event_plan
+        actions = self.timeline.actions_copy()
+        plan = plan_funscript_events(
+            actions,
+            density=density,
+            param_overrides=self.DIRECTOR_EVENT_PARAM_OVERRIDES,
+        )
+        self._event_plan = plan
+        self._last_arc_script_file = f"{script_file}|{density}"
+        return plan
+
+    def _auto_plan_timeline_events(self, *, manual: bool = True) -> None:
+        if not self.timeline.loaded:
+            if manual:
+                messagebox.showinfo("Auto-Plan Events", "Load a .funscript first to auto-plan Custom Events.")
+            return
+        self._last_arc_script_file = None
+        plan = self._ensure_script_arc_plan()
+        if plan is None:
+            return
+        try:
+            self.event_engine.load_events_data(
+                plan.to_events_data(),
+                source_label=f"Auto-planned ({plan.density})",
+            )
+            self.timeline_events_file_display.set(f"Auto-planned ({plan.density}, {len(plan.events)} events)")
+            self.timeline_events_status_display.set(plan.summary_line())
+            self._refresh_output_config()
+        except Exception as exc:
+            if manual:
+                messagebox.showerror("Auto-Plan Events", str(exc))
+            else:
+                self.timeline_events_status_display.set(f"Auto-plan error: {exc}")
+
+    def _save_planned_events_yaml(self) -> None:
+        plan = self._event_plan or self._ensure_script_arc_plan()
+        if plan is None or not plan.events:
+            messagebox.showinfo("Save Events YAML", "Load a .funscript and run Auto-plan events first.")
+            return
+        meta = self.timeline.metadata()
+        stem = os.path.splitext(str(meta.get("file") or "session"))[0]
+        path = filedialog.asksaveasfilename(
+            title="Save auto-planned events YAML",
+            initialfile=f"{stem}.events.yml",
+            defaultextension=".events.yml",
+            filetypes=[("Events YAML", "*.events.yml *.yml"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(plan.to_yaml())
+            self.timeline_events_status_display.set(f"Saved {os.path.basename(path)} ({len(plan.events)} events)")
+        except OSError as exc:
+            messagebox.showerror("Save Events YAML", str(exc))
+
     def _auto_load_events_for_media(self, media_path: str | None, *, force: bool = False) -> None:
-        if not media_path or not self.timeline_auto_load_events.get():
+        if not media_path:
             return
         if not force and media_path == self._last_auto_events_media:
             return
         self._last_auto_events_media = media_path
-        libraries = [x.strip() for x in self.timeline_script_libraries.get().split(";") if x.strip()]
-        match = find_matching_events_file(media_path, libraries)
-        if match:
-            try:
-                self._load_timeline_events_path(match)
-            except Exception as exc:
-                self.timeline_events_status_display.set(f"Events auto-load error: {exc}")
+        if self.timeline_auto_load_events.get():
+            libraries = [x.strip() for x in self.timeline_script_libraries.get().split(";") if x.strip()]
+            match = find_matching_events_file(media_path, libraries)
+            if match:
+                try:
+                    self._load_timeline_events_path(match)
+                    self._ensure_script_arc_plan()
+                    return
+                except Exception as exc:
+                    self.timeline_events_status_display.set(f"Events auto-load error: {exc}")
+                    return
+        # No hand-authored .events.yml found: build arc map and optionally auto-plan events
+        self._ensure_script_arc_plan()
+        if self.timeline_auto_plan_events.get() and self.timeline.loaded:
+            self._auto_plan_timeline_events(manual=False)
 
     def _refresh_timeline_window(self) -> None:
         snap = self.timeline.snapshot()
@@ -4287,7 +4429,11 @@ class VectorApp:
         except (tk.TclError, ValueError):
             pass
         timeline_snap = self._timeline_or_lookahead_snapshot()
-        director_locked = bool(getattr(self, "director_server", None) and self.director_server.guard.status().get("locked"))
+        director_locked = bool(
+            not self.activity_rules_allow_with_director.get()
+            and getattr(self, "director_server", None)
+            and self.director_server.guard.status().get("locked")
+        )
         lookahead_wins = self._lookahead_windows_for_rules() if self.activity_rules_enabled.get() else None
         triggered = self.activity_rules_engine.evaluate(
             timeline_snap,

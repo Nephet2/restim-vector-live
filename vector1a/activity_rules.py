@@ -450,6 +450,7 @@ class ActivityRuleEngine:
         self._candidate_since: float = 0.0
         self._scheduled_rule: ActivityRule | None = None
         self._scheduled_at: float | None = None
+        self._scheduled_features: WaveformFeatures | None = None
         self._manual_hold_until: float = -1e9
         self.last_features: WaveformFeatures | None = None
         self.last_status: str = "Auto-switch off"
@@ -463,6 +464,7 @@ class ActivityRuleEngine:
         self._candidate_name = None
         self._scheduled_rule = None
         self._scheduled_at = None
+        self._scheduled_features = None
 
     def reset_state(self) -> None:
         self.active_rule_name = None
@@ -471,6 +473,7 @@ class ActivityRuleEngine:
         self._candidate_since = 0.0
         self._scheduled_rule = None
         self._scheduled_at = None
+        self._scheduled_features = None
         self._manual_hold_until = -1e9
 
     def _first_match(self, f: WaveformFeatures) -> ActivityRule | None:
@@ -501,26 +504,29 @@ class ActivityRuleEngine:
         *,
         trend: str,
         source: str,
-    ) -> tuple[float, ActivityRule] | None:
+    ) -> tuple[float, ActivityRule, WaveformFeatures | None] | None:
         """Find earliest future offset where a new rule holds for lookahead_confirm_seconds."""
         if len(lookahead_windows) < 2:
             return None
-        matches: list[tuple[float, ActivityRule | None]] = []
+        matches: list[tuple[float, ActivityRule | None, WaveformFeatures | None]] = []
         for offset_s, win in lookahead_windows:
             feat = features_from_window(win, trend=trend, source=source)
-            matches.append((offset_s, self._first_match(feat) if feat else None))
+            matches.append((offset_s, self._first_match(feat) if feat else None, feat))
 
         run_rule: ActivityRule | None = None
         run_start: float = 0.0
-        for offset_s, rule in matches:
+        run_feat: WaveformFeatures | None = None
+        for offset_s, rule, feat in matches:
             if rule is not None and rule.name != self.active_rule_name:
                 if run_rule is None or run_rule.name != rule.name:
                     run_rule = rule
                     run_start = offset_s
+                    run_feat = feat
                 if (offset_s - run_start) >= self.lookahead_confirm_seconds - 1e-6:
-                    return run_start, run_rule
+                    return run_start, run_rule, run_feat
             else:
                 run_rule = None
+                run_feat = None
         return None
 
     def evaluate(
@@ -572,18 +578,20 @@ class ActivityRuleEngine:
                 lookahead_windows, trend=trend, source=cur.source
             )
             if found is not None:
-                offset_s, target_rule = found
+                offset_s, target_rule, target_feat = found
                 hold_rem = (self._last_switch_at + self.min_hold_seconds) - t
                 if offset_s <= 0.5 and hold_rem <= 0.0:
                     self.active_rule_name = target_rule.name
                     self._last_switch_at = t
                     self._scheduled_rule = None
                     self._scheduled_at = None
+                    self._scheduled_features = None
                     self.last_status = f"Switched → {target_rule.name}"
                     return target_rule
                 wait_s = max(offset_s, max(0.0, hold_rem))
                 self._scheduled_rule = target_rule
                 self._scheduled_at = t + wait_s
+                self._scheduled_features = target_feat
                 self.last_status = f"Scheduled → {target_rule.name} in {wait_s:.1f}s"
                 return None
             self._scheduled_rule = None
@@ -632,12 +640,109 @@ class ActivityRuleEngine:
         self.last_status = f"Switched → {matched.name}"
         return matched
 
+    def _sensory_phrase(
+        self,
+        rule_name: str | None,
+        feat: WaveformFeatures | None,
+        rule: ActivityRule | None = None,
+    ) -> str:
+        """Plain-English, setting-free, number-free feel description for any rule (built-in or custom)."""
+        name = (rule_name or "").lower()
+        if "peak" in name or "climax" in name:
+            base = "intense, full-depth peak rhythm"
+        elif "slow" in name or "tease" in name:
+            base = "slow, light teasing"
+        elif "upper" in name or "tip" in name or "hj" in name or "bj" in name:
+            base = "focused upper teasing"
+        elif "hold" in name or "edge" in name:
+            base = "lingering edge-hold"
+        elif "full" in name or "piv" in name or "steady" in name:
+            base = "steady, full-depth rhythm"
+        elif feat is not None:
+            # Works for ANY user-created custom rule based on actual waveform shape
+            if feat.dwell_percent >= 35.0:
+                base = "lingering pauses and holds"
+            elif feat.travel_speed < 0.8:
+                base = "slow, gentle movement"
+            elif feat.center_percent >= 55.0:
+                base = "focused upper movement"
+            elif feat.center_percent <= 35.0:
+                base = "deep, low grinding rhythm"
+            elif feat.center_percent <= 48.0:
+                base = "deep, full-length rhythm"
+            else:
+                base = "mid-range rhythmic motion"
+        elif rule is not None:
+            # Fallback from the custom rule's own condition ranges
+            if rule.min_dwell >= 30.0:
+                base = "lingering pauses and holds"
+            elif rule.max_travel_speed <= 0.9:
+                base = "slow, gentle movement"
+            elif rule.min_center >= 55.0:
+                base = "focused upper movement"
+            elif rule.max_center <= 35.0:
+                base = "deep, low grinding rhythm"
+            elif rule.max_center <= 48.0:
+                base = "deep, full-length rhythm"
+            elif rule.energy_band in ("testing", "challenging", "challenging+"):
+                base = "energetic, building rhythm"
+            else:
+                base = "a new rhythmic pattern"
+        else:
+            return ""
+        if feat is not None:
+            qualifiers: list[str] = []
+            if feat.dwell_percent >= 35.0 and "hold" not in base and "pause" not in base:
+                qualifiers.append("with lingering pauses")
+            if feat.energy_band == "testing" and "peak" not in base:
+                qualifiers.append("at peak intensity")
+            elif feat.energy_band == "relaxing" and "slow" not in base:
+                qualifiers.append("soft and unhurried")
+            if feat.trend == "building":
+                qualifiers.append("building gradually")
+            elif feat.trend == "easing":
+                qualifiers.append("easing back")
+            if qualifiers:
+                return f"{base}, {', '.join(qualifiers)}"
+        return base
+
+    def narration_cue(self, now: float | None = None) -> str:
+        """Compact plain-English cue for AI narration (no setting names, no numbers)."""
+        t = self.clock() if now is None else float(now)
+        feat = self.last_features
+        if feat is None:
+            return ""
+        if feat.activity != "active":
+            return "The rhythm is resting quietly right now."
+        active_rule_obj = next((r for r in self.rules if r.name == self.active_rule_name), None)
+        cur_phrase = self._sensory_phrase(self.active_rule_name, feat, active_rule_obj)
+        parts: list[str] = []
+        if cur_phrase:
+            parts.append(f"Current feel: {cur_phrase}.")
+        if self._scheduled_rule is not None and self._scheduled_at is not None:
+            rem = self._scheduled_at - t
+            if -0.5 <= rem <= 15.0:
+                up_phrase = self._sensory_phrase(
+                    self._scheduled_rule.name, self._scheduled_features, self._scheduled_rule
+                )
+                if up_phrase and up_phrase != cur_phrase:
+                    parts.append(f"Shifting soon into {up_phrase}.")
+        return " ".join(parts)
+
     def status_dict(self) -> dict[str, Any]:
+        now = self.clock()
+        sched_in = (
+            round(max(0.0, self._scheduled_at - now), 1)
+            if (self._scheduled_rule is not None and self._scheduled_at is not None)
+            else None
+        )
         return {
             "active_rule": self.active_rule_name,
             "status": self.last_status,
             "min_hold_seconds": self.min_hold_seconds,
             "scheduled_rule": (self._scheduled_rule.name if self._scheduled_rule else None),
+            "scheduled_in_seconds": sched_in,
+            "narration_cue": self.narration_cue(now),
             "features": (self.last_features.to_dict() if self.last_features else None),
             "rules": rules_to_list(self.rules),
         }

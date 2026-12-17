@@ -26,6 +26,7 @@ from .range_bar import RangeBar
 from .response_panel import build_volume_response
 from .sequence_ui import show_sequences
 from .timeline import FunscriptTimeline
+from .event_planner import DENSITY_CHOICES as EVENT_PLAN_DENSITIES
 from .timing_variation import STYLES as TIMING_STYLES
 from .ui_helpers import ScrollableTab, add_help_badge
 
@@ -276,6 +277,22 @@ def build_session_tab(app, body: ttk.Frame) -> None:
     ttk.Label(tl, textvariable=app.timeline_events_status_display, foreground="#4b5563", wraplength=820, justify="left").grid(
         row=7, column=0, columnspan=8, sticky="ew", pady=(2, 0)
     )
+    plan_row = ttk.Frame(tl)
+    plan_row.grid(row=8, column=0, columnspan=8, sticky="ew", pady=(4, 0))
+    ttk.Label(plan_row, text="Auto-plan density").pack(side="left")
+    dens_cb = ttk.Combobox(
+        plan_row, textvariable=app.timeline_auto_plan_density,
+        values=EVENT_PLAN_DENSITIES, state="readonly", width=10,
+    )
+    dens_cb.pack(side="left", padx=(6, 8))
+    dens_cb.bind("<<ComboboxSelected>>", lambda _e: app._save_settings(), add="+")
+    ttk.Button(plan_row, text="Auto-plan events", command=app._auto_plan_timeline_events).pack(side="left", padx=(0, 4))
+    ttk.Button(plan_row, text="Save .events.yml…", command=app._save_planned_events_yaml).pack(side="left", padx=(0, 12))
+    ttk.Checkbutton(
+        plan_row, text="Auto-plan when no .events.yml found",
+        variable=app.timeline_auto_plan_events, command=app._save_settings,
+    ).pack(side="left")
+    ttk.Button(plan_row, text="Conductor guide…", command=app.show_conductor_guide).pack(side="right")
 
     # Card 4: Session Auto-Start & Connected Peripherals
     startup = _card(body, "Session Auto-Start & Ready", 2, 0, columnspan=2)
@@ -1443,6 +1460,12 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
         variable=app.activity_rules_enabled,
         command=app._activity_rules_changed,
     ).pack(side="left")
+    ttk.Checkbutton(
+        act_top,
+        text="Allow with Gwendolyn (co-pilot)",
+        variable=app.activity_rules_allow_with_director,
+        command=app._activity_rules_changed,
+    ).pack(side="left", padx=(12, 0))
     ttk.Label(act_top, text="Min hold (s):").pack(side="left", padx=(14, 4))
     hold_sp = ttk.Spinbox(
         act_top, from_=3, to=120, increment=1,
@@ -1452,6 +1475,7 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
     hold_sp.pack(side="left")
     ttk.Button(act_top, text="Edit rules…", command=app._open_activity_rules_editor).pack(side="left", padx=(12, 4))
     ttk.Button(act_top, text="Reset defaults", command=app._reset_activity_rules).pack(side="left")
+    ttk.Button(act_top, text="Conductor guide…", command=app.show_conductor_guide).pack(side="right")
     ttk.Label(
         act_card, textvariable=app.activity_rules_status,
         font=("TkDefaultFont", 9, "bold"), foreground="#1f2937",

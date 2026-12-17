@@ -126,6 +126,10 @@ class FunscriptTimeline:
         with self._lock:
             return bool(self._actions)
 
+    def actions_copy(self) -> list[FunscriptAction]:
+        with self._lock:
+            return list(self._actions)
+
     def load(self, path: str) -> dict:
         path = os.path.abspath(os.path.expanduser(path))
         with open(path, "r", encoding="utf-8-sig") as fh:
