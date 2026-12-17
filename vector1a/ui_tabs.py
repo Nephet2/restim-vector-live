@@ -26,6 +26,7 @@ from .range_bar import RangeBar
 from .response_panel import build_volume_response
 from .sequence_ui import show_sequences
 from .timeline import FunscriptTimeline
+from .conductor_ui import ConductorScoreRibbon
 from .event_planner import DENSITY_CHOICES as EVENT_PLAN_DENSITIES
 from .timing_variation import STYLES as TIMING_STYLES
 from .ui_helpers import ScrollableTab, add_help_badge
@@ -293,6 +294,13 @@ def build_session_tab(app, body: ttk.Frame) -> None:
         variable=app.timeline_auto_plan_events, command=app._save_settings,
     ).pack(side="left")
     ttk.Button(plan_row, text="Conductor guide…", command=app.show_conductor_guide).pack(side="right")
+
+    app.conductor_ribbon = ConductorScoreRibbon(
+        tl,
+        on_seek=app._conductor_ribbon_seek,
+        on_review=app._open_event_plan_review,
+    )
+    app.conductor_ribbon.grid(row=9, column=0, columnspan=8, sticky="ew", pady=(8, 2))
 
     # Card 4: Session Auto-Start & Connected Peripherals
     startup = _card(body, "Session Auto-Start & Ready", 2, 0, columnspan=2)

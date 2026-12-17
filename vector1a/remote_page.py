@@ -46,7 +46,21 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
   .dot.run { background: var(--ok); box-shadow: 0 0 0 4px #3ecf8e22; }
   .dot.off { background: var(--stop); }
   #status { color: var(--muted); font-size: 14px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #pinBtn { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 10px; padding: 6px 10px; font-size: 13px; }
+  #pinBtn, #modeBtn { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 10px; padding: 6px 10px; font-size: 13px; min-height: 36px; }
+  #modeBtn.cockpit-on { border-color: var(--accent); color: #cfe2ff; background: #1b2b44; }
+  body.cockpit .full-only { display: none !important; }
+  .cockpit-card { margin: 0 0 var(--gap); }
+  .cond-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .cond-badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 700;
+    background: #334155; color: #f8fafc; letter-spacing: .3px; }
+  .cond-meta { font-size: 13.5px; color: var(--muted); }
+  .cond-meta b { color: var(--text); font-weight: 600; }
+  #condCanvas { width: 100%; height: 54px; display: block; background: #0b1220; border: 1px solid var(--line);
+    border-radius: 10px; margin-bottom: 10px; }
+  .cockpit-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+  .cockpit-actions button { min-height: 48px; font-size: 15px; font-weight: 650; }
+  .cockpit-actions button.soft { border-color: #38bdf866; }
+  .cockpit-actions button.strong { border-color: #f59e0b66; }
   #banner { display: none; background: #3a2a0b; color: var(--warn); border: 1px solid #6b4d12;
     border-radius: var(--r); padding: 10px 14px; margin-bottom: var(--gap); font-size: 14px; }
   #banner.show { display: block; }
@@ -132,13 +146,30 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
   <span id="dot" class="dot"></span>
   <h1>Vector</h1>
   <span id="status">Connecting…</span>
+  <button id="modeBtn" type="button">Full controls</button>
   <button id="pinBtn" type="button">PIN</button>
 </header>
 <div id="banner"></div>
 
 <button id="stop" type="button">STOP ALL</button>
 
-<section class="card lockable events-card">
+<section class="card lockable cockpit-card" id="conductorCard">
+  <div class="cond-head">
+    <span id="condStage" class="cond-badge">Idle</span>
+    <span class="cond-meta">Rule: <b id="condRule">—</b></span>
+    <span class="cond-meta" id="condNext">Next event: —</span>
+  </div>
+  <canvas id="condCanvas" height="54"></canvas>
+  <div class="cockpit-actions">
+    <button id="cockpitSofter" class="soft" type="button">Softer &minus;5%</button>
+    <button id="cockpitStronger" class="strong" type="button">Stronger +5%</button>
+    <button id="cockpitSkip" type="button">Cancel event</button>
+    <button type="button" data-post="/v1/neutral">Neutral</button>
+    <button type="button" data-post="/v1/resume">Resume</button>
+  </div>
+</section>
+
+<section class="card lockable events-card full-only">
   <div class="events-head">
     <h2>Events &amp; Effects</h2>
     <button id="cancelEventsBtn" class="cancel-btn" type="button">Cancel active</button>
@@ -168,7 +199,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
 </section>
 
 <div class="grid">
-  <section class="card lockable">
+  <section class="card lockable full-only">
     <h2>Output</h2>
     <div class="row" style="margin-bottom:8px">
       <button type="button" data-post="/v1/neutral">Neutral</button>
@@ -211,7 +242,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="group"><div class="name">L0 direction</div><div class="chips" id="primaryReverseMix"></div></div>
   </section>
 
-  <section class="card lockable">
+  <section class="card lockable full-only">
     <h2>Pulse feel</h2>
     <div class="group"><div class="name">Pulse speed curve <b id="speedCurveVal"></b></div><div class="chips" id="speedCurve"></div></div>
     <p class="small" style="margin:6px 0 0">On: pulse frequency is read as a slow&rarr;fast speed (0.5 s to 5 ms between bursts). Best with ReStim &ldquo;Use burst gap&rdquo; ticked.</p>
@@ -220,14 +251,14 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <p class="small" style="margin:6px 0 0">Duty cycle keeps the pulse's shape as its speed changes. Restless makes the pulse less even.</p>
   </section>
 
-  <section class="card lockable">
+  <section class="card lockable full-only">
     <h2>Prostate control</h2>
     <div class="group"><div class="name">Prostate mode</div><div class="chips wide" id="prostateMode"></div></div>
     <div class="group"><div class="name">L0 direction (Prostate only)</div><div class="chips" id="prostateReverse"></div></div>
     <p class="small" id="prostateStatus" style="margin:8px 0 0"></p>
   </section>
 
-  <section class="card lockable">
+  <section class="card lockable full-only">
     <h2>Incoming L0 &middot; smoothing &amp; timing</h2>
     <div class="group"><div class="name">Shaping</div><div class="chips wide" id="shaping"></div></div>
     <div class="group"><div class="name">Strength <b id="shapingPercent"></b></div><div class="chips" id="shapingStrength"></div></div>
@@ -240,7 +271,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     </div>
   </section>
 
-  <section class="card lockable">
+  <section class="card lockable full-only">
     <h2>Top &middot; 4-phase only</h2>
     <div class="note4">Primary Spatial, Top Focus and L0 direction only change a 4-phase (E1&ndash;E4) primary output. On 3-phase they have no effect.</div>
     <div class="group"><div class="name">Primary spatial</div><div class="chips wide" id="primarySpatial"></div></div>
@@ -248,7 +279,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="group"><div class="name">L0 direction &middot; 4-phase primary</div><div class="chips" id="primaryReverseTop"></div></div>
   </section>
 
-  <section class="card lockable">
+  <section class="card lockable full-only">
     <h2>Bottom &amp; spatial gain</h2>
     <div class="group"><div class="name">Bottom focus</div><div class="chips" id="bottomFocus"></div></div>
     <div class="gain" data-gain="top">
@@ -261,7 +292,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     </div>
   </section>
 </div>
-<p class="legend">Highlighted = active. Greyed, dashed = not captured in Vector yet (capture it under Automation &amp; Input).</p>
+<p class="legend full-only">Highlighted = active. Greyed, dashed = not captured in Vector yet (capture it under Automation &amp; Input).</p>
 
 <div id="pinView"><div class="box">
   <h1 style="font-size:20px;margin:0">Vector Remote</h1>
@@ -276,11 +307,133 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
 (function () {
   "use strict";
   var KEY = "vectorRemotePin";
+  var MODE_KEY = "vectorRemoteMode";
   var pin = "";
+  var viewMode = "cockpit";
   try { pin = localStorage.getItem(KEY) || ""; } catch (e) {}
+  try { viewMode = localStorage.getItem(MODE_KEY) || "cockpit"; } catch (e) {}
   var state = null, dragging = {}, pollTimer = null, toastTimer = null;
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  var PHASE_COLORS = {
+    rest: "#334155", calm: "#0d9488", steady: "#3b82f6",
+    build: "#f59e0b", peak: "#ef4444", resume: "#a855f7"
+  };
+  var STAGE_STYLES = {
+    overture: ["Overture", "#0f766e", "#f0fdfa"],
+    pre_peak_dip: ["Pre-Peak Dip", "#b45309", "#fffbeb"],
+    peak_swell: ["Peak Swell", "#dc2626", "#fef2f2"],
+    final_peak: ["Final Peak", "#991b1b", "#fef2f2"],
+    calm_breather: ["Calm Breather", "#0369a1", "#f0f9ff"],
+    steady: ["Steady", "#334155", "#f8fafc"],
+    idle: ["Idle", "#475569", "#f8fafc"]
+  };
+
+  function applyViewMode(mode) {
+    viewMode = mode === "full" ? "full" : "cockpit";
+    document.body.classList.toggle("cockpit", viewMode === "cockpit");
+    var btn = $("#modeBtn");
+    if (btn) {
+      btn.textContent = viewMode === "cockpit" ? "Full controls" : "Live Cockpit";
+      btn.classList.toggle("cockpit-on", viewMode === "cockpit");
+    }
+    try { localStorage.setItem(MODE_KEY, viewMode); } catch (e) {}
+  }
+
+  function fmtTime(sec) {
+    if (typeof sec !== "number" || !isFinite(sec) || sec < 0) return "--:--";
+    var t = Math.round(sec), m = Math.floor(t / 60), s = t % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function renderConductor(s) {
+    var cond = s.conductor || {};
+    var tle = s.timeline_events || {};
+    var stageKey = STAGE_STYLES[cond.stage] ? cond.stage : "idle";
+    var st = STAGE_STYLES[stageKey];
+    var badge = $("#condStage");
+    badge.textContent = st[0];
+    badge.style.background = st[1];
+    badge.style.color = st[2];
+    $("#condRule").textContent = cond.active_rule || "\u2014";
+    var activeEv = (tle.active && tle.active.length) ? tle.active[0] : null;
+    if (activeEv) {
+      $("#condNext").textContent = "Active: " + activeEv;
+    } else if (tle.next_event_name && typeof tle.next_event_in_seconds === "number") {
+      $("#condNext").textContent = "Next: " + tle.next_event_name + " in " + Math.max(0, Math.round(tle.next_event_in_seconds)) + "s";
+    } else if (cond.planned_events && cond.planned_events.length) {
+      $("#condNext").textContent = cond.planned_events.length + " planned events";
+    } else {
+      $("#condNext").textContent = "Next event: \u2014";
+    }
+    var canvas = $("#condCanvas");
+    if (!canvas || !canvas.getContext) return;
+    var dpr = window.devicePixelRatio || 1;
+    var cw = Math.max(160, canvas.clientWidth || 320), ch = 54;
+    if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
+      canvas.width = Math.round(cw * dpr);
+      canvas.height = Math.round(ch * dpr);
+    }
+    var ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+    var segs = cond.segments || [], dur = Number(cond.duration_seconds) || 0;
+    if (!segs.length || dur <= 0) {
+      ctx.fillStyle = "#64748b";
+      ctx.font = "12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Load a .funscript in Vector to show the Conductor ribbon", cw / 2, ch / 2 + 4);
+      return;
+    }
+    var padX = 6, uw = Math.max(10, cw - padX * 2), bandY = ch - 9;
+    function tx(sec) { return padX + Math.max(0, Math.min(1, sec / dur)) * uw; }
+    segs.forEach(function (g) {
+      ctx.fillStyle = PHASE_COLORS[g.p] || "#475569";
+      ctx.fillRect(tx(g.s), bandY, Math.max(1, tx(g.e) - tx(g.s)), 7);
+    });
+    ctx.beginPath();
+    segs.forEach(function (g, i) {
+      var mx = (tx(g.s) + tx(g.e)) * 0.5;
+      var py = 10 + (bandY - 12) * (1 - (0.08 + 0.88 * (g.n || 0)));
+      if (i === 0) { ctx.moveTo(tx(g.s), bandY); ctx.lineTo(tx(g.s), py); }
+      ctx.lineTo(mx, py);
+      if (i === segs.length - 1) { ctx.lineTo(tx(g.e), py); ctx.lineTo(tx(g.e), bandY); }
+    });
+    ctx.closePath();
+    ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+    ctx.fill();
+    ctx.beginPath();
+    segs.forEach(function (g, i) {
+      var mx = (tx(g.s) + tx(g.e)) * 0.5;
+      var py = 10 + (bandY - 12) * (1 - (0.08 + 0.88 * (g.n || 0)));
+      if (i === 0) ctx.moveTo(tx(g.s), py);
+      ctx.lineTo(mx, py);
+      if (i === segs.length - 1) ctx.lineTo(tx(g.e), py);
+    });
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    (cond.planned_events || []).forEach(function (ev) {
+      var x0 = tx(ev.t), x1 = Math.max(x0 + 3, tx(Math.min(dur, ev.t + (ev.d || 10))));
+      var col = PHASE_COLORS[ev.p] || "#e2e8f0";
+      ctx.fillStyle = col;
+      ctx.fillRect(x0, 3, x1 - x0, 5);
+      ctx.beginPath();
+      ctx.arc(x0, 5.5, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    if (typeof cond.position_seconds === "number" && isFinite(cond.position_seconds)) {
+      var px = tx(cond.position_seconds);
+      ctx.strokeStyle = "#f8fafc";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px, 2); ctx.lineTo(px, ch - 2); ctx.stroke();
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.textAlign = px < cw - 44 ? "left" : "right";
+      ctx.fillText(fmtTime(cond.position_seconds), px < cw - 44 ? px + 4 : px - 4, 18);
+    }
+  }
 
   function toast(msg) {
     var t = $("#toast"); t.textContent = msg; t.classList.add("show");
@@ -534,6 +687,7 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
       var g = (s.spatial_gain || {})[region];
       if (g) $("[data-gain=" + region + "] b").textContent = Math.round(g.target_percent) + "%";
     });
+    renderConductor(s);
   }
 
   function poll() {
@@ -556,6 +710,23 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     api("POST", "/v1/effect/cancel", {}).then(function () { toast("Active events cancelled"); poll(); },
       function () { toast("Could not cancel events"); poll(); });
   });
+  $("#cockpitSkip").addEventListener("click", function () {
+    api("POST", "/v1/effect/cancel", {}).then(function () { toast("Active event cancelled"); poll(); },
+      function () { toast("Could not cancel event"); poll(); });
+  });
+  $("#cockpitSofter").addEventListener("click", function () {
+    var cur = state && state.levels ? Math.round(state.levels.primary_ceiling * 100) : null;
+    if (cur !== null) sendLevel("primary_ceiling", cur - 5);
+  });
+  $("#cockpitStronger").addEventListener("click", function () {
+    var cur = state && state.levels ? Math.round(state.levels.primary_ceiling * 100) : null;
+    if (cur !== null) sendLevel("primary_ceiling", cur + 5);
+  });
+  $("#modeBtn").addEventListener("click", function () {
+    applyViewMode(viewMode === "cockpit" ? "full" : "cockpit");
+    if (state) renderConductor(state);
+  });
+  applyViewMode(viewMode);
   $$("[data-post]").forEach(function (b) {
     b.addEventListener("click", function () { post(b.dataset.post); });
   });

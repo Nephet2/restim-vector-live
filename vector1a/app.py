@@ -86,6 +86,7 @@ from .activity_rules import (
 )
 from .timeline import FunscriptTimeline
 from .media_clock import find_matching_events_file
+from .conductor_ui import EventPlanReviewDialog
 from .event_planner import DENSITY_CHOICES as EVENT_PLAN_DENSITIES, EventPlan, plan_funscript_events
 from .direct_player import DEOVR, DirectPlayerInput, HERESPHERE, MFP
 from .passage import PassageController, PassagePlan
@@ -844,6 +845,8 @@ class VectorApp:
         self._last_auto_events_media: str | None = None
         self._event_plan: EventPlan | None = None
         self._last_arc_script_file: str | None = None
+        self.conductor_ribbon = None
+        self._event_review_dialog: EventPlanReviewDialog | None = None
         self._four_phase_last_l0 = 0.5
         self._four_phase_direction = 1
         self._outgoing_volume_lock = threading.Lock()
@@ -3292,6 +3295,57 @@ class VectorApp:
                              "options": list(self.BOTTOM_FOCUS_PROFILE_NAMES)},
             "spatial_gain": gains,
             "timeline_events": self._timeline_events_state(),
+            "conductor": self._conductor_remote_state(),
+        }
+
+    def _conductor_remote_state(self) -> dict:
+        """Compact live Conductor score slice for the Phone/Tablet Live Cockpit."""
+        plan = getattr(self, "_event_plan", None)
+        if plan is None and self.timeline.loaded:
+            plan = self._ensure_script_arc_plan()
+        pos_s = self.timeline.position_seconds()
+        stage = "idle"
+        if plan is not None:
+            stage = "steady"
+            if pos_s is not None:
+                cue = plan.orchestra_cue(pos_s)
+                if cue.get("available"):
+                    stage = str(cue.get("stage") or "steady")
+        rule_status = self.activity_rules_engine.status_dict()
+        segments = []
+        planned_events = []
+        duration_s = 0.0
+        if plan is not None and plan.duration_s > 0.0:
+            duration_s = round(float(plan.duration_s), 1)
+            max_e = max((max(0.0, float(seg.energy_score)) for seg in plan.segments), default=1.0)
+            if max_e <= 1e-6:
+                max_e = 1.0
+            segments = [
+                {
+                    "s": round(float(seg.start_s), 1),
+                    "e": round(float(seg.end_s), 1),
+                    "p": seg.phase,
+                    "n": round(min(1.0, max(0.0, float(seg.energy_score) / max_e)), 3),
+                }
+                for seg in plan.segments
+            ]
+            planned_events = [
+                {
+                    "t": round(ev.time_ms / 1000.0, 1),
+                    "d": round(ev.duration_ms / 1000.0, 1),
+                    "n": ev.name,
+                    "p": ev.phase,
+                }
+                for ev in plan.events
+            ]
+        return {
+            "stage": stage,
+            "active_rule": rule_status.get("active_rule") or None,
+            "activity_rules_enabled": bool(self.activity_rules_enabled.get()),
+            "position_seconds": None if pos_s is None else round(float(pos_s), 1),
+            "duration_seconds": duration_s,
+            "segments": segments,
+            "planned_events": planned_events,
         }
 
     def _remote_levels(self, body: dict) -> tuple[int, dict]:
@@ -3492,6 +3546,7 @@ class VectorApp:
         self.timeline_events_file_display.set("None loaded")
         self.timeline_events_status_display.set("Events: no file loaded")
         self._refresh_output_config()
+        self._refresh_conductor_ribbon()
 
     def _timeline_events_enabled_changed(self) -> None:
         self._refresh_output_config()
@@ -3534,6 +3589,10 @@ class VectorApp:
             self.timeline_events_file_display.set(f"Auto-planned ({plan.density}, {len(plan.events)} events)")
             self.timeline_events_status_display.set(plan.summary_line())
             self._refresh_output_config()
+            self._refresh_conductor_ribbon()
+            dlg = getattr(self, "_event_review_dialog", None)
+            if dlg is not None and dlg.winfo_exists():
+                dlg.refresh()
         except Exception as exc:
             if manual:
                 messagebox.showerror("Auto-Plan Events", str(exc))
@@ -3584,6 +3643,75 @@ class VectorApp:
         if self.timeline_auto_plan_events.get() and self.timeline.loaded:
             self._auto_plan_timeline_events(manual=False)
 
+    def _conductor_ribbon_seek(self, seconds: float) -> None:
+        self.timeline_manual_position.set(round(max(0.0, float(seconds)), 2))
+        self._timeline_seek()
+
+    def _apply_edited_event_plan(self, plan: EventPlan) -> None:
+        try:
+            self.event_engine.load_events_data(
+                plan.to_events_data(),
+                source_label=f"Auto-planned ({plan.density}, edited)",
+            )
+            self.timeline_events_file_display.set(f"Auto-planned ({plan.density}, {len(plan.events)} events)")
+            self.timeline_events_status_display.set(plan.summary_line())
+            self._refresh_output_config()
+            self._refresh_conductor_ribbon()
+        except Exception as exc:
+            messagebox.showerror("Event Review", str(exc))
+
+    def _open_event_plan_review(self) -> None:
+        if not self.timeline.loaded:
+            messagebox.showinfo("Auto-Plan Event Review", "Load a .funscript first to review auto-planned events.")
+            return
+        if self._event_plan is None:
+            self._auto_plan_timeline_events(manual=False)
+        dlg = getattr(self, "_event_review_dialog", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.refresh()
+            dlg.lift()
+            dlg.focus_force()
+            return
+        catalog_names = sorted(self.DIRECTOR_EVENT_CATALOG.keys())
+        self._event_review_dialog = EventPlanReviewDialog(
+            self.root,
+            get_plan=lambda: self._event_plan,
+            event_choices=catalog_names,
+            param_overrides=self.DIRECTOR_EVENT_PARAM_OVERRIDES,
+            on_plan_changed=self._apply_edited_event_plan,
+            on_seek=self._conductor_ribbon_seek,
+            on_replan=lambda: self._auto_plan_timeline_events(manual=False),
+            on_save_yaml=self._save_planned_events_yaml,
+        )
+
+    def _refresh_conductor_ribbon(self) -> None:
+        ribbon = getattr(self, "conductor_ribbon", None)
+        if ribbon is None:
+            return
+        plan = getattr(self, "_event_plan", None)
+        if plan is None and self.timeline.loaded:
+            plan = self._ensure_script_arc_plan()
+        pos_s = self.timeline.position_seconds()
+        media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
+        stage = None
+        if plan is not None and pos_s is not None:
+            cue = plan.orchestra_cue(pos_s)
+            if cue.get("available"):
+                stage = str(cue.get("stage") or "steady")
+        rule_status = self.activity_rules_engine.status_dict()
+        active_rule = rule_status.get("active_rule") or None
+        active_events = self.event_engine.active_event_names(media_ms)
+        next_s, next_name = self.event_engine.next_event_in_seconds(media_ms)
+        ribbon.update_state(
+            plan=plan,
+            position_s=pos_s,
+            stage=stage,
+            active_rule=str(active_rule) if active_rule else None,
+            next_event_name=next_name,
+            next_event_in_s=next_s,
+            active_event_name=(active_events[0] if active_events else None),
+        )
+
     def _refresh_timeline_window(self) -> None:
         snap = self.timeline.snapshot()
         media_path = snap.get("media_path")
@@ -3601,6 +3729,7 @@ class VectorApp:
         if snap.get("loaded"):
             self.timeline_file_display.set(str(snap.get("file") or "Loaded funscript"))
         self._tick_activity_rules()
+        self._refresh_conductor_ribbon()
         if not snap.get("loaded"):
             self.timeline_status_display.set("Timeline idle — load a .funscript to enable authored lookahead")
             return
