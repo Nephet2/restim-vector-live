@@ -2,7 +2,7 @@
 
 A clearer 5-tab interface with fixed Start/Neutral/Stop controls, highlighted tab bar, Symphony Mixer pulse-channel routing (`Primary`/`Secondary` + `Inv`, `Sec Mix %`, `Lag (ms)`), **Motorbunny (Speed + Twirl) & Lovense Domi 2 / Wand** support (via Intiface Central WebSocket & Direct BLE) with Civet positive-gain Speed/Twirl curves, a **Prostate Harmony Style** (Prostate's pulse follows Primary in a set relationship), an optional **browser tablet remote** over your LAN, selectable **incoming L0 shaping** for harsh scripts, model-specific spatial controls, compact response controls and connection diagnostics. Semantic profiles offer temporary authored-tempo choices of **0.5x, 1x and 2x**. The Windows source download includes Bluetooth dependencies (`bleak`).
 
-See [v107 release notes](RELEASE_NOTES_1.6.0-alpha107.md) (including **SLR / MultiFunPlayer lookahead setup**) and [architecture overview](docs/ARCHITECTURE.md).
+See [Step-by-Step Setup Guide](SETUP_GUIDE.md) (MultiFunPlayer → Primary & Prostate ReStim → Vector → optional Gwendolyn Direct), [v107 release notes](RELEASE_NOTES_1.6.0-alpha107.md) (including **SLR / MultiFunPlayer lookahead setup**), and [architecture overview](docs/ARCHITECTURE.md).
 
 # Vector 1A
 
