@@ -267,8 +267,11 @@ class ConductorScoreRibbon(ttk.Frame):
         self._on_review = on_review
         self._plan: EventPlan | None = None
         self._position_s: float | None = None
+        self._script_name: str | None = None
+        self._hovering: bool = False
         self._geometry = build_ribbon_geometry(None, width=600, height=58)
         self._last_render_key: tuple[Any, ...] | None = None
+        self._last_plan_sig: tuple[Any, ...] | None = None
 
         # Top badge / status strip
         top = ttk.Frame(self)
@@ -320,6 +323,14 @@ class ConductorScoreRibbon(ttk.Frame):
         self._canvas.bind("<Leave>", self._on_leave)
         self._canvas.bind("<Double-Button-1>", self._on_double_click)
 
+    def _default_caption(self) -> str:
+        if self._plan is not None and self._plan.events:
+            prefix = f"{self._script_name} · " if self._script_name else ""
+            return prefix + self._plan.summary_line() + "  (hover pins for details, double-click to seek)"
+        if self._script_name:
+            return f"{self._script_name} · Load or auto-plan events to see markers (double-click to seek preview)"
+        return "Load a .funscript to see the energy arc and event markers (double-click to seek preview)"
+
     def update_state(
         self,
         *,
@@ -330,10 +341,12 @@ class ConductorScoreRibbon(ttk.Frame):
         next_event_name: str | None = None,
         next_event_in_s: float | None = None,
         active_event_name: str | None = None,
+        script_name: str | None = None,
     ) -> None:
         """Refresh badges and redraw canvas if state changed."""
         self._plan = plan
         self._position_s = position_s
+        self._script_name = script_name
 
         stage_key = stage if stage in STAGE_STYLE else ("idle" if plan is None else "steady")
         label, bg, fg = STAGE_STYLE[stage_key]
@@ -356,6 +369,11 @@ class ConductorScoreRibbon(ttk.Frame):
             if plan is not None
             else ()
         )
+        plan_sig = (id(plan), len(plan.segments) if plan else 0, events_sig, script_name)
+        if plan_sig != self._last_plan_sig:
+            self._last_plan_sig = plan_sig
+            if not self._hovering:
+                self._hover_var.set(self._default_caption())
         render_key = (id(plan), len(plan.segments) if plan else 0, events_sig, pos_bucket)
         if render_key != self._last_render_key:
             self._last_render_key = render_key
@@ -423,6 +441,7 @@ class ConductorScoreRibbon(ttk.Frame):
             c.create_text(tx, 16, text=ts, fill="#f8fafc", anchor=anchor, font=("Segoe UI", 8, "bold"))
 
     def _on_motion(self, event: tk.Event) -> None:
+        self._hovering = True
         geom = self._geometry
         if geom.duration_s <= 0.0:
             return
@@ -436,10 +455,8 @@ class ConductorScoreRibbon(ttk.Frame):
             self._hover_var.set(f"{format_mmss(sec)} / {format_mmss(geom.duration_s)}  (double-click to seek preview)")
 
     def _on_leave(self, _event: tk.Event) -> None:
-        if self._plan is not None and self._plan.events:
-            self._hover_var.set(self._plan.summary_line() + "  (hover pins for details, double-click to seek)")
-        else:
-            self._hover_var.set("Load a .funscript to see the energy arc and event markers (double-click to seek preview)")
+        self._hovering = False
+        self._hover_var.set(self._default_caption())
 
     def _on_double_click(self, event: tk.Event) -> None:
         geom = self._geometry

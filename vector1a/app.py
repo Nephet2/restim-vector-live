@@ -843,6 +843,7 @@ class VectorApp:
         self.timeline_events_file_display = tk.StringVar(value="None loaded")
         self.timeline_events_status_display = tk.StringVar(value="Events: no file loaded")
         self._last_auto_events_media: str | None = None
+        self._last_auto_events_key: tuple[str, str] | None = None
         self._event_plan: EventPlan | None = None
         self._last_arc_script_file: str | None = None
         self.conductor_ribbon = None
@@ -2649,7 +2650,7 @@ class VectorApp:
         else:
             return 400, {"ok": False, "error": "enabled must be a boolean or on/off"}
         self.timeline_events_enabled.set(val)
-        self._refresh_output_config()
+        self._publish_output_config()
         self._save_settings()
         return 200, {"ok": True, "timeline_events": self._timeline_events_state()}
 
@@ -2781,6 +2782,7 @@ class VectorApp:
 
     def _activity_rules_state_for_director(self) -> dict:
         state = self.activity_rules_engine.status_dict()
+        state["enabled"] = bool(self.activity_rules_enabled.get())
         plan = getattr(self, "_event_plan", None)
         if plan is not None:
             arc_cue = plan.narration_arc_cue(self.timeline.position_seconds())
@@ -3527,7 +3529,7 @@ class VectorApp:
         self.timeline_events_status_display.set(
             f"Events: {loaded.event_count} loaded, {len(loaded.steps)} steps"
         )
-        self._refresh_output_config()
+        self._publish_output_config()
 
     def _timeline_events_browse(self) -> None:
         path = filedialog.askopenfilename(
@@ -3545,11 +3547,11 @@ class VectorApp:
         self.event_engine.clear()
         self.timeline_events_file_display.set("None loaded")
         self.timeline_events_status_display.set("Events: no file loaded")
-        self._refresh_output_config()
+        self._publish_output_config()
         self._refresh_conductor_ribbon()
 
     def _timeline_events_enabled_changed(self) -> None:
-        self._refresh_output_config()
+        self._publish_output_config()
         self._save_settings()
 
     def _ensure_script_arc_plan(self) -> EventPlan | None:
@@ -3586,9 +3588,13 @@ class VectorApp:
                 plan.to_events_data(),
                 source_label=f"Auto-planned ({plan.density})",
             )
-            self.timeline_events_file_display.set(f"Auto-planned ({plan.density}, {len(plan.events)} events)")
+            script_name = str(self.timeline.metadata().get("file") or "")
+            label = f"Auto-planned ({plan.density}, {len(plan.events)} events)"
+            if script_name:
+                label = f"{label} — {script_name}"
+            self.timeline_events_file_display.set(label)
             self.timeline_events_status_display.set(plan.summary_line())
-            self._refresh_output_config()
+            self._publish_output_config()
             self._refresh_conductor_ribbon()
             dlg = getattr(self, "_event_review_dialog", None)
             if dlg is not None and dlg.winfo_exists():
@@ -3624,9 +3630,21 @@ class VectorApp:
     def _auto_load_events_for_media(self, media_path: str | None, *, force: bool = False) -> None:
         if not media_path:
             return
-        if not force and media_path == self._last_auto_events_media:
+        script_path = str(self.timeline.metadata().get("path") or "")
+        key = (media_path, script_path)
+        if not force and key == getattr(self, "_last_auto_events_key", None):
             return
         self._last_auto_events_media = media_path
+        self._last_auto_events_key = key
+
+        # Reset any previous video's loaded events and cached arc plan before loading/planning the new one.
+        self.event_engine.clear()
+        self._event_plan = None
+        self._last_arc_script_file = None
+        self.timeline_events_file_display.set("None loaded")
+        self.timeline_events_status_display.set("Events: no file loaded")
+        self._publish_output_config()
+
         if self.timeline_auto_load_events.get():
             libraries = [x.strip() for x in self.timeline_script_libraries.get().split(";") if x.strip()]
             match = find_matching_events_file(media_path, libraries)
@@ -3634,14 +3652,24 @@ class VectorApp:
                 try:
                     self._load_timeline_events_path(match)
                     self._ensure_script_arc_plan()
+                    self._refresh_conductor_ribbon()
+                    dlg = getattr(self, "_event_review_dialog", None)
+                    if dlg is not None and dlg.winfo_exists():
+                        dlg.refresh()
                     return
                 except Exception as exc:
                     self.timeline_events_status_display.set(f"Events auto-load error: {exc}")
+                    self._refresh_conductor_ribbon()
                     return
         # No hand-authored .events.yml found: build arc map and optionally auto-plan events
         self._ensure_script_arc_plan()
         if self.timeline_auto_plan_events.get() and self.timeline.loaded:
             self._auto_plan_timeline_events(manual=False)
+        else:
+            self._refresh_conductor_ribbon()
+            dlg = getattr(self, "_event_review_dialog", None)
+            if dlg is not None and dlg.winfo_exists():
+                dlg.refresh()
 
     def _conductor_ribbon_seek(self, seconds: float) -> None:
         self.timeline_manual_position.set(round(max(0.0, float(seconds)), 2))
@@ -3653,9 +3681,13 @@ class VectorApp:
                 plan.to_events_data(),
                 source_label=f"Auto-planned ({plan.density}, edited)",
             )
-            self.timeline_events_file_display.set(f"Auto-planned ({plan.density}, {len(plan.events)} events)")
+            script_name = str(self.timeline.metadata().get("file") or "")
+            label = f"Auto-planned ({plan.density}, {len(plan.events)} events, edited)"
+            if script_name:
+                label = f"{label} — {script_name}"
+            self.timeline_events_file_display.set(label)
             self.timeline_events_status_display.set(plan.summary_line())
-            self._refresh_output_config()
+            self._publish_output_config()
             self._refresh_conductor_ribbon()
         except Exception as exc:
             messagebox.showerror("Event Review", str(exc))
@@ -3688,8 +3720,10 @@ class VectorApp:
         ribbon = getattr(self, "conductor_ribbon", None)
         if ribbon is None:
             return
+        script_name = str(self.timeline.metadata().get("file") or "") if self.timeline.loaded else ""
         plan = getattr(self, "_event_plan", None)
-        if plan is None and self.timeline.loaded:
+        last_arc_file = (getattr(self, "_last_arc_script_file", None) or "").split("|", 1)[0]
+        if self.timeline.loaded and (plan is None or last_arc_file != script_name):
             plan = self._ensure_script_arc_plan()
         pos_s = self.timeline.position_seconds()
         media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
@@ -3710,6 +3744,7 @@ class VectorApp:
             next_event_name=next_name,
             next_event_in_s=next_s,
             active_event_name=(active_events[0] if active_events else None),
+            script_name=(script_name or None),
         )
 
     def _refresh_timeline_window(self) -> None:

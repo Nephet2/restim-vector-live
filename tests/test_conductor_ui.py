@@ -154,6 +154,109 @@ class ConductorUIWidgetTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_ribbon_caption_updates_on_plan_and_script_change(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        try:
+            plan_a = _sample_plan()
+            plan_b = EventPlan(
+                duration_s=120.0,
+                density="Active",
+                segments=[ArcSegment(0.0, 120.0, "peak", "fast", "full depth", 0.9)],
+                events=[PlannedEvent(10_000, "mcb_throb", 10_000, "peak", "Peak")],
+                arc_summary="peak",
+            )
+            ribbon = ConductorScoreRibbon(root)
+            ribbon.update_state(plan=plan_a, position_s=10.0, script_name="video_a.funscript")
+            self.assertIn("video_a.funscript", ribbon._hover_var.get())
+            self.assertIn("3 events", ribbon._hover_var.get())
+
+            # Switching to a new video/plan immediately updates the caption without hovering
+            ribbon.update_state(plan=plan_b, position_s=5.0, script_name="video_b.funscript")
+            self.assertIn("video_b.funscript", ribbon._hover_var.get())
+            self.assertIn("1 events", ribbon._hover_var.get())
+            self.assertNotIn("video_a.funscript", ribbon._hover_var.get())
+
+            # Clearing plan resets caption to idle prompt
+            ribbon.update_state(plan=None, position_s=None, script_name=None)
+            self.assertIn("Load a .funscript", ribbon._hover_var.get())
+        finally:
+            root.destroy()
+
+    def test_app_auto_plan_and_video_change_reset(self) -> None:
+        from vector1a.app import VectorApp
+        from vector1a.events import EventEngine
+        from vector1a.timeline import FunscriptAction, FunscriptTimeline
+
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        try:
+            app = object.__new__(VectorApp)
+            app.root = root
+            app.timeline = FunscriptTimeline()
+            app.event_engine = EventEngine()
+            app.timeline_auto_plan_density = tk.StringVar(value="Balanced")
+            app.timeline_auto_plan_events = tk.BooleanVar(value=True)
+            app.timeline_auto_load_events = tk.BooleanVar(value=False)
+            app.timeline_events_enabled = tk.BooleanVar(value=True)
+            app.timeline_script_libraries = tk.StringVar(value="")
+            app.timeline_events_file_display = tk.StringVar(value="None loaded")
+            app.timeline_events_status_display = tk.StringVar(value="Events: no file loaded")
+            app._last_auto_events_media = None
+            app._last_auto_events_key = None
+            app._event_plan = None
+            app._last_arc_script_file = None
+            app.conductor_ribbon = ConductorScoreRibbon(root)
+            app._event_review_dialog = None
+            published: list[bool] = []
+            app._publish_output_config = lambda *_a: published.append(True)
+            app.activity_rules_engine = type("StubRules", (), {"status_dict": lambda self: {}})()
+
+            def _make_arc_actions(cycles: int) -> list[FunscriptAction]:
+                actions: list[FunscriptAction] = []
+                t = 0.0
+                for _ in range(cycles):
+                    # Calm section (slow, small amplitude)
+                    for k in range(30):
+                        actions.append(FunscriptAction(t, 0.45 if k % 2 == 0 else 0.55))
+                        t += 1.0
+                    # Peak section (fast, full amplitude)
+                    for k in range(160):
+                        actions.append(FunscriptAction(t, 0.05 if k % 2 == 0 else 0.95))
+                        t += 0.25
+                return actions
+
+            # Load Video A's funscript and manually auto-plan (must not raise _refresh_output_config error)
+            app.timeline.load_actions(_make_arc_actions(3), path="C:/videos/video_a.funscript")
+            app._auto_plan_timeline_events(manual=True)
+            self.assertGreater(len(published), 0)
+            self.assertIn("video_a.funscript", app.timeline_events_file_display.get())
+            self.assertIn("video_a.funscript", app.conductor_ribbon._hover_var.get())
+            self.assertGreater(app.event_engine.event_count, 0)
+
+            # Switch to Video B with auto-plan OFF: previous video's events must be cleared
+            app.timeline_auto_plan_events.set(False)
+            app._auto_load_events_for_media("C:/videos/video_b.mp4")
+            self.assertEqual(app.event_engine.event_count, 0)
+            self.assertEqual(app.timeline_events_file_display.get(), "None loaded")
+
+            # Switch to Video C with auto-plan ON, simulating media_path updating before funscript finishes loading
+            app.timeline_auto_plan_events.set(True)
+            app._auto_load_events_for_media("C:/videos/video_c.mp4")
+            app.timeline.load_actions(_make_arc_actions(5), path="C:/videos/video_c.funscript")
+            app._auto_load_events_for_media("C:/videos/video_c.mp4")
+            self.assertIn("video_c.funscript", app.timeline_events_file_display.get())
+            self.assertIn("video_c.funscript", app.conductor_ribbon._hover_var.get())
+            self.assertGreater(app.event_engine.event_count, 0)
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

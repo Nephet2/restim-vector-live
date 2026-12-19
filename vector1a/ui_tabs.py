@@ -1277,7 +1277,7 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
     ttk.Checkbutton(
         dir_card, text="Auto reserve event volume headroom",
         variable=app.event_volume_headroom_auto,
-        command=lambda: (app._refresh_output_config(), app._save_settings()),
+        command=lambda: (app._publish_output_config(), app._save_settings()),
     ).grid(row=1, column=2, columnspan=2, sticky="w", padx=(8, 0), pady=(6, 0))
     ttk.Button(dir_card, text="Save Director settings", command=app._save_settings).grid(row=1, column=4, sticky="e", pady=(6, 0))
 
