@@ -16,7 +16,7 @@ from .engine import (
 )
 from .envelope import COMPENSATION_MODES
 from .fourphase import ELECTRODE_ORDERS, SPATIAL_MODELS
-from .l0_shaping import SHAPING_MODES
+from .l0_shaping import BIAS_MODES, SHAPING_MODES
 from .motion import numbered_mode_box, prostate_mode_box
 from .motorbunny_panel import show_motorbunny_panel
 from .output_panel import show_outputs
@@ -380,7 +380,7 @@ def build_live_feel_tab(app, body: ttk.Frame) -> None:
     trim_spin.pack(side="left", padx=(6, 0))
     app.applier.bind_spinbox(trim_spin)
     ttk.Label(core, textvariable=app.l0_sync_status, foreground="#4b5563").grid(
-        row=4, column=1, columnspan=4, sticky="w", padx=6, pady=(4, 0))
+        row=5, column=1, columnspan=4, sticky="w", padx=6, pady=(4, 0))
     core.columnconfigure(4, weight=1)
 
     # Incoming L0 shaping (alpha100): tames harsh/prickly scripts on the live MFP path.
@@ -414,9 +414,32 @@ def build_live_feel_tab(app, body: ttk.Frame) -> None:
                    ).pack(side="left", padx=(4 if label == "Gentle" else 2, 0))
     ttk.Label(shape_row, textvariable=app.l0_shaping_status, foreground="#4b5563").pack(side="left", padx=10)
 
+    bias_label_row = ttk.Frame(core)
+    bias_label_row.grid(row=3, column=0, sticky="w", pady=(6, 0))
+    ttk.Label(bias_label_row, text="Stroke bias").pack(side="left")
+    add_help_badge(
+        bias_label_row,
+        "Shifts partial-amplitude strokes toward Top (100%) or Bottom (0%) while keeping each "
+        "cycle's original stroke amplitude intact. Full-amplitude strokes (0–100) stay untouched.\n\n"
+        "Example: a 35–65 partial stroke (amplitude 30) becomes 70–100 in Top bias or 0–30 in Bottom bias.",
+    ).pack(side="left")
+    bias_row = ttk.Frame(core)
+    bias_row.grid(row=3, column=1, columnspan=4, sticky="w", padx=6, pady=(6, 0))
+    bias_box = ttk.Combobox(bias_row, textvariable=app.l0_bias_mode, values=BIAS_MODES,
+                            state="readonly", width=22)
+    bias_box.pack(side="left")
+    app.applier.bind_combobox(bias_box)
+    ttk.Label(bias_row, text="Strength %").pack(side="left", padx=(12, 4))
+    bias_strength = ttk.Spinbox(bias_row, from_=0, to=100, increment=10,
+                                textvariable=app.l0_bias_strength_percent, width=5)
+    bias_strength.pack(side="left")
+    app.applier.bind_spinbox(bias_strength)
+    ttk.Label(bias_row, text="Shifts partial strokes to top or bottom while preserving per-cycle amplitude.",
+              foreground="#4b5563").pack(side="left", padx=10)
+
     # 4-phase primary L0 direction (same setting as the Four-Phase Spatial Output card).
     reverse_row = ttk.Frame(core)
-    reverse_row.grid(row=3, column=1, columnspan=4, sticky="w", padx=6, pady=(6, 0))
+    reverse_row.grid(row=4, column=1, columnspan=4, sticky="w", padx=6, pady=(6, 0))
     ttk.Checkbutton(reverse_row, text="Reverse L0 direction (3-phase primary)", variable=app.three_phase_invert,
                     command=lambda: app.applier.commit()).pack(side="left")
     ttk.Checkbutton(reverse_row, text="Reverse L0 direction (4-phase primary)", variable=app.four_phase_invert,
@@ -1484,6 +1507,21 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
     ttk.Button(act_top, text="Edit rules…", command=app._open_activity_rules_editor).pack(side="left", padx=(12, 4))
     ttk.Button(act_top, text="Reset defaults", command=app._reset_activity_rules).pack(side="left")
     ttk.Button(act_top, text="Conductor guide…", command=app.show_conductor_guide).pack(side="right")
+    act_stale = ttk.Frame(act_card)
+    act_stale.pack(fill="x", pady=(6, 0))
+    ttk.Checkbutton(
+        act_stale,
+        text="Auto switch to next preset if no sustained scene change for",
+        variable=app.activity_rules_stale_rotate_enabled,
+        command=app._activity_rules_changed,
+    ).pack(side="left")
+    stale_sp = ttk.Spinbox(
+        act_stale, from_=15, to=900, increment=15,
+        textvariable=app.activity_rules_stale_rotate_seconds, width=6,
+        command=app._activity_rules_changed,
+    )
+    stale_sp.pack(side="left", padx=(6, 4))
+    ttk.Label(act_stale, text="seconds").pack(side="left")
     ttk.Label(
         act_card, textvariable=app.activity_rules_status,
         font=("TkDefaultFont", 9, "bold"), foreground="#1f2937",

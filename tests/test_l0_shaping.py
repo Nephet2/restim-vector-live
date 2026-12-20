@@ -238,3 +238,74 @@ def test_timeline_smoothing_affects_output_but_not_clock_matching(tmp_path):
         assert timeline._interp_locked(times[3]) == pytest.approx(raw_mid)  # matching path untouched
     timeline.set_script_smoothing(0.0)
     assert timeline.sample_position(times[3]) == pytest.approx(raw_mid)
+
+
+def test_script_top_and_bottom_bias_preserve_cycle_amplitude():
+    from vector1a.l0_shaping import BIAS_BOTTOM, BIAS_OFF, BIAS_TOP, bias_script_positions
+
+    # 3 partial cycles (0.35 <-> 0.65, amplitude 0.30) followed by 3 full cycles (0.0 <-> 1.0)
+    times = [i * 0.5 for i in range(13)]
+    positions = [0.35, 0.65, 0.35, 0.65, 0.35, 0.65, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]
+
+    assert bias_script_positions(times, positions, BIAS_OFF, 1.0) == positions
+
+    top = bias_script_positions(times, positions, BIAS_TOP, 1.0)
+    # Partial cycles shift to 0.70 <-> 1.00 (amplitude 0.30 preserved!)
+    assert top[1] == pytest.approx(1.0, abs=1e-6)
+    assert top[2] == pytest.approx(0.70, abs=1e-6)
+    assert top[3] == pytest.approx(1.0, abs=1e-6)
+    # Full cycles remain untouched at 0.0 <-> 1.0
+    assert top[7] == pytest.approx(1.0, abs=1e-6)
+    assert top[8] == pytest.approx(0.0, abs=1e-6)
+    assert top[9] == pytest.approx(1.0, abs=1e-6)
+
+    bot = bias_script_positions(times, positions, BIAS_BOTTOM, 1.0)
+    # Partial cycles shift to 0.00 <-> 0.30 (amplitude 0.30 preserved!)
+    assert bot[1] == pytest.approx(0.30, abs=1e-6)
+    assert bot[2] == pytest.approx(0.0, abs=1e-6)
+    assert bot[3] == pytest.approx(0.30, abs=1e-6)
+    # Full cycles remain untouched at 0.0 <-> 1.0
+    assert bot[7] == pytest.approx(1.0, abs=1e-6)
+    assert bot[8] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_live_shaper_top_and_bottom_bias():
+    from vector1a.l0_shaping import AS_WRITTEN, BIAS_BOTTOM, BIAS_TOP, L0Shaper
+
+    shaper = L0Shaper()
+    shaper.configure(AS_WRITTEN, 0.5, bias_mode=BIAS_TOP, bias_strength=1.0)
+    # Stream 4 seconds of partial 0.35 <-> 0.65 sine strokes at 50 Hz
+    out = []
+    for i in range(200):
+        t = i * 0.02
+        val = 0.50 + 0.15 * math.sin(2 * math.pi * 1.0 * t)
+        out.append(shaper.process(val, t))
+    tail = out[-50:]  # last full second after envelope settles
+    assert max(tail) > 0.92
+    assert min(tail) > 0.62
+    assert (max(tail) - min(tail)) == pytest.approx(0.30, abs=0.05)
+
+    shaper.configure(AS_WRITTEN, 0.5, bias_mode=BIAS_BOTTOM, bias_strength=1.0)
+    shaper.reset()
+    out_b = []
+    for i in range(200):
+        t = i * 0.02
+        val = 0.50 + 0.15 * math.sin(2 * math.pi * 1.0 * t)
+        out_b.append(shaper.process(val, t))
+    tail_b = out_b[-50:]
+    assert min(tail_b) < 0.08
+    assert max(tail_b) < 0.38
+    assert (max(tail_b) - min(tail_b)) == pytest.approx(0.30, abs=0.05)
+
+
+def test_auto_bias_follows_top_focus():
+    from vector1a.l0_shaping import BIAS_AUTO, BIAS_BOTTOM, BIAS_OFF, BIAS_TOP, effective_bias_for_focus
+
+    assert effective_bias_for_focus(BIAS_AUTO, "Glans Focus") == BIAS_TOP
+    assert effective_bias_for_focus(BIAS_AUTO, "Root Focus") == BIAS_BOTTOM
+    assert effective_bias_for_focus(BIAS_AUTO, "Lower Shaft Focus") == BIAS_BOTTOM
+    assert effective_bias_for_focus(BIAS_AUTO, "Shaft Focus") == BIAS_OFF
+    assert effective_bias_for_focus(BIAS_AUTO, "Top Sweep") == BIAS_OFF
+    assert effective_bias_for_focus(BIAS_AUTO, "Top Full") == BIAS_OFF
+    assert effective_bias_for_focus(BIAS_TOP, "Root Focus") == BIAS_TOP
+    assert effective_bias_for_focus(BIAS_OFF, "Glans Focus") == BIAS_OFF

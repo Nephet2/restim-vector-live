@@ -11,7 +11,8 @@ import threading
 import time
 from typing import Callable
 
-from .l0_shaping import smooth_script_positions
+from .l0_shaping import (BIAS_OFF, bias_script_positions, normalize_bias_mode,
+                         smooth_script_positions)
 from .media_clock import (
     DEFAULT_MPV_IPC_PATH, MediaSnapshot, find_matching_funscript, poll_mpc, poll_mpv, poll_vlc,
 )
@@ -52,6 +53,8 @@ class FunscriptTimeline:
         # Output copy of the keyframes after optional smoothing (alpha100). Clock matching keeps
         # using the authored keyframes so MFP pattern sync is unaffected.
         self._script_smoothing = 0.0
+        self._script_bias_mode = BIAS_OFF
+        self._script_bias_strength = 1.0
         self._raw_positions: list[float] = []
         self._out_positions: list[float] = []
         self._out_gradients: tuple[float, ...] = ()
@@ -446,6 +449,19 @@ class FunscriptTimeline:
             self._script_smoothing = strength
             self._rebuild_output_locked()
 
+    def set_script_bias(self, mode: str, strength: float = 1.0) -> None:
+        """Amplitude-preserving Top/Bottom Bias on loaded funscripts (keeps full strokes untouched)."""
+        mode = normalize_bias_mode(mode)
+        strength = min(1.0, max(0.0, float(strength)))
+        with self._lock:
+            if (mode == self._script_bias_mode
+                    and abs(strength - self._script_bias_strength) < 1e-9
+                    and len(self._out_positions) == len(self._actions)):
+                return
+            self._script_bias_mode = mode
+            self._script_bias_strength = strength
+            self._rebuild_output_locked()
+
     @property
     def script_smoothing(self) -> float:
         with self._lock:
@@ -454,13 +470,17 @@ class FunscriptTimeline:
     def _rebuild_output_locked(self) -> None:
         raw = [a.pos for a in self._actions]
         self._raw_positions = raw
-        if self._script_smoothing <= 0.0 or len(raw) < 5:
+        bias_on = self._script_bias_mode != BIAS_OFF and self._script_bias_strength > 0.0 and len(raw) >= 3
+        smooth_on = self._script_smoothing > 0.0 and len(raw) >= 5
+        if not smooth_on and not bias_on:
             self._out_positions, self._out_gradients = raw, self._gradients
             return
-        smoothed = smooth_script_positions(self._times, raw, self._script_smoothing)
-        self._out_positions = smoothed
+        processed = smooth_script_positions(self._times, raw, self._script_smoothing) if smooth_on else list(raw)
+        if bias_on:
+            processed = bias_script_positions(self._times, processed, self._script_bias_mode, self._script_bias_strength)
+        self._out_positions = processed
         self._out_gradients = self._monotone_gradients(
-            [FunscriptAction(t, p) for t, p in zip(self._times, smoothed)])
+            [FunscriptAction(t, p) for t, p in zip(self._times, processed)])
 
     def _interp_locked(self, seconds: float, *, gradient: bool = False, output: bool = False) -> float:
         if not self._actions:

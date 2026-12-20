@@ -320,4 +320,48 @@ def test_narration_cue_is_plain_english_without_settings_or_numbers():
     assert not re.search(r"\d", custom_cue)
 
 
+def test_stale_scene_auto_rotates_to_next_enabled_rule():
+    from vector1a.activity_rules import ActivityRule
+
+    now = [100.0]
+    eng = ActivityRuleEngine(
+        rules=[
+            ActivityRule(name="Rule A", min_center=40.0, primary_spatial="Moving focus"),
+            ActivityRule(name="Rule B (disabled)", enabled=False, primary_spatial="Depth spread"),
+            ActivityRule(name="Rule C", max_center=20.0, primary_spatial="Depth spread"),
+        ],
+        lookahead_confirm_seconds=5.0,
+        min_hold_seconds=10.0,
+        stale_rotate_enabled=True,
+        stale_rotate_seconds=30.0,
+        clock=lambda: now[0],
+    )
+    steady_win = {
+        "activity": "active",
+        "amplitude_percent": 40.0,
+        "center_percent": 60.0,
+        "travel_speed_per_second": 0.9,
+        "dwell_ratio": 0.15,
+        "energy_score": 45.0,
+        "energy_band": "moderate",
+    }
+    snap = {"synced": True, "source": "timeline", "now": steady_win, "next_10_seconds": steady_win}
+    wins = [(float(i), steady_win) for i in range(8)]
+
+    # First evaluation matches Rule A
+    r1 = eng.evaluate(snap, enabled=True, lookahead_windows=wins)
+    assert r1 is not None and r1.name == "Rule A"
+
+    # 20s later: still holding Rule A, countdown shown
+    now[0] += 20.0
+    assert eng.evaluate(snap, enabled=True, lookahead_windows=wins) is None
+    assert "next preset in" in eng.last_status
+
+    # 11s later (31s total without sustained scene change): rotates to Rule C (skipping disabled Rule B)
+    now[0] += 11.0
+    r2 = eng.evaluate(snap, enabled=True, lookahead_windows=wins)
+    assert r2 is not None and r2.name == "Rule C"
+    assert "Auto-rotated" in eng.last_status
+
+
 

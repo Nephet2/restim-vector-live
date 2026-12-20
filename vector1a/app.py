@@ -61,9 +61,11 @@ from .settings import load_settings, save_settings, settings_path
 from .controller import (A, B, X, Y, START, LEFT_SHOULDER, RIGHT_SHOULDER, DPAD_UP, DPAD_DOWN,
                          DPAD_LEFT, DPAD_RIGHT, XInputController, controller_snapshot)
 from .variety import fit_range_for_travel, rolling_offset, rolling_value
-from .l0_shaping import (AS_WRITTEN, KEY_BY_MODE as SHAPING_KEY_BY_MODE, MODE_DESCRIPTIONS as SHAPING_DESCRIPTIONS,
-                         SHAPING_MODES, STRENGTH_PRESETS as SHAPING_STRENGTH_PRESETS,
-                         normalize_mode as normalize_shaping_mode, resolve_mode_name as resolve_shaping_mode)
+from .l0_shaping import (AS_WRITTEN, BIAS_AUTO, BIAS_MODES, BIAS_OFF, KEY_BY_BIAS, KEY_BY_MODE as SHAPING_KEY_BY_MODE,
+                         MODE_DESCRIPTIONS as SHAPING_DESCRIPTIONS, SHAPING_MODES,
+                         STRENGTH_PRESETS as SHAPING_STRENGTH_PRESETS,
+                         effective_bias_for_focus, normalize_bias_mode, normalize_mode as normalize_shaping_mode,
+                         resolve_bias_name, resolve_mode_name as resolve_shaping_mode)
 from .director import DirectorBridge, DirectorServer, new_remote_pin
 from .vacuglide import VacuGlideOutput
 from .handy import HandyOutput
@@ -347,7 +349,9 @@ class VectorApp:
         "timeline_events_enabled", "timeline_auto_load_events", "mfp_lookahead_axis",
         "timeline_auto_plan_events", "timeline_auto_plan_density",
         "activity_rules_enabled", "activity_rules_min_hold", "activity_rules_allow_with_director",
-        "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent", "l0_sync_trim_ms",
+        "activity_rules_stale_rotate_enabled", "activity_rules_stale_rotate_seconds",
+        "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent",
+        "l0_bias_mode", "l0_bias_strength_percent", "l0_sync_trim_ms",
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
         "director_enabled", "director_host", "director_port", "director_events_enabled",
@@ -802,6 +806,8 @@ class VectorApp:
         self.activity_rules_enabled = tk.BooleanVar(value=False)
         self.activity_rules_min_hold = tk.DoubleVar(value=12.0)
         self.activity_rules_allow_with_director = tk.BooleanVar(value=True)
+        self.activity_rules_stale_rotate_enabled = tk.BooleanVar(value=False)
+        self.activity_rules_stale_rotate_seconds = tk.DoubleVar(value=120.0)
         self.activity_rules_status = tk.StringVar(value="Auto-switch off")
         self.activity_rules_metrics = tk.StringVar(value="Waiting for motion…")
         self._applying_activity_rule = False
@@ -825,6 +831,8 @@ class VectorApp:
         self.timeline_script_smoothing_percent = tk.IntVar(value=0)
         self.l0_shaping_mode = tk.StringVar(value=AS_WRITTEN)
         self.l0_shaping_strength_percent = tk.IntVar(value=50)
+        self.l0_bias_mode = tk.StringVar(value=BIAS_OFF)
+        self.l0_bias_strength_percent = tk.IntVar(value=100)
         # Sync trim (alpha103): added to the look-ahead delay; + = strokes later vs the video.
         self.l0_sync_trim_ms = tk.IntVar(value=0)
         self.l0_sync_status = tk.StringVar(value="")
@@ -938,6 +946,9 @@ class VectorApp:
         except tk.TclError:
             return
         self._output_config = snapshot
+        if hasattr(self, "input_pipeline") and hasattr(self, "l0_bias_mode"):
+            if self.l0_bias_mode.get() == BIAS_AUTO:
+                self._apply_l0_shaping()
 
     def _update_output_axes(self, *_args) -> None:
         disabled = {axis for axis, variable in (
@@ -4513,6 +4524,11 @@ class VectorApp:
             self.activity_rules_engine.min_hold_seconds = max(1.0, float(self.activity_rules_min_hold.get()))
         except (tk.TclError, ValueError):
             pass
+        try:
+            self.activity_rules_engine.stale_rotate_enabled = bool(self.activity_rules_stale_rotate_enabled.get())
+            self.activity_rules_engine.stale_rotate_seconds = max(10.0, float(self.activity_rules_stale_rotate_seconds.get()))
+        except (tk.TclError, ValueError):
+            pass
         if not self.activity_rules_enabled.get():
             self.activity_rules_engine.reset_state()
             self.activity_rules_status.set("Auto-switch off")
@@ -4590,6 +4606,11 @@ class VectorApp:
     def _tick_activity_rules(self) -> None:
         try:
             self.activity_rules_engine.min_hold_seconds = max(1.0, float(self.activity_rules_min_hold.get()))
+        except (tk.TclError, ValueError):
+            pass
+        try:
+            self.activity_rules_engine.stale_rotate_enabled = bool(self.activity_rules_stale_rotate_enabled.get())
+            self.activity_rules_engine.stale_rotate_seconds = max(10.0, float(self.activity_rules_stale_rotate_seconds.get()))
         except (tk.TclError, ValueError):
             pass
         timeline_snap = self._timeline_or_lookahead_snapshot()
@@ -4835,15 +4856,27 @@ class VectorApp:
             strength = min(100, max(0, int(self.l0_shaping_strength_percent.get())))
         except (tk.TclError, ValueError):
             strength = 50
+        bias_mode = normalize_bias_mode(self.l0_bias_mode.get())
+        effective_bias = effective_bias_for_focus(bias_mode, self.director_top_focus.get())
+        try:
+            bias_strength = min(100, max(0, int(self.l0_bias_strength_percent.get())))
+        except (tk.TclError, ValueError):
+            bias_strength = 100
         shaper = self.input_pipeline.shaper
         return {
             "mode": mode,
             "key": SHAPING_KEY_BY_MODE[mode],
             "strength_percent": strength,
+            "bias_mode": bias_mode,
+            "bias_key": KEY_BY_BIAS[bias_mode],
+            "effective_bias_mode": effective_bias,
+            "effective_bias_key": KEY_BY_BIAS[effective_bias],
+            "bias_strength_percent": bias_strength,
             "active": bool(shaper.active),
             "added_delay_ms": round(shaper.nominal_lag_ms()),
             "status": self.l0_shaping_status.get(),
             "options": [{"key": SHAPING_KEY_BY_MODE[m], "label": m} for m in SHAPING_MODES],
+            "bias_options": [{"key": KEY_BY_BIAS[b], "label": b} for b in BIAS_MODES],
             "strength_presets": dict(SHAPING_STRENGTH_PRESETS),
         }
 
@@ -4872,12 +4905,29 @@ class VectorApp:
                     or not 0 <= value <= 100:
                 return 400, {"ok": False, "error": "strength_percent must be a number from 0 to 100"}
             strength = int(round(value))
-        if mode is None and strength is None:
-            return 400, {"ok": False, "error": "send l0_shaping and/or strength_percent (or strength)"}
+        bias_mode = None
+        if "bias" in body or "bias_mode" in body:
+            raw_b = body.get("bias") if "bias" in body else body.get("bias_mode")
+            bias_mode = resolve_bias_name(raw_b)
+            if bias_mode is None:
+                return 400, {"ok": False, "error": "unknown bias mode",
+                             "bias_modes": [KEY_BY_BIAS[b] for b in BIAS_MODES]}
+        bias_strength = None
+        if "bias_strength_percent" in body:
+            bv = body.get("bias_strength_percent")
+            if isinstance(bv, bool) or not isinstance(bv, (int, float)) or not math.isfinite(bv) or not 0 <= bv <= 100:
+                return 400, {"ok": False, "error": "bias_strength_percent must be a number from 0 to 100"}
+            bias_strength = int(round(bv))
+        if mode is None and strength is None and bias_mode is None and bias_strength is None:
+            return 400, {"ok": False, "error": "send l0_shaping, strength_percent, bias, and/or bias_strength_percent"}
         if mode is not None:
             self.l0_shaping_mode.set(mode)
         if strength is not None:
             self.l0_shaping_strength_percent.set(strength)
+        if bias_mode is not None:
+            self.l0_bias_mode.set(bias_mode)
+        if bias_strength is not None:
+            self.l0_bias_strength_percent.set(bias_strength)
         self.applier.commit()
         state = self._l0_shaping_state()
         self.director_semantic_status.set(f"L0 shaping: {state['status']}")
@@ -4891,21 +4941,33 @@ class VectorApp:
             strength = min(100, max(0, int(self.l0_shaping_strength_percent.get())))
         except (tk.TclError, ValueError):
             strength = 50
+        bias_mode = normalize_bias_mode(self.l0_bias_mode.get())
+        if bias_mode != self.l0_bias_mode.get():
+            self.l0_bias_mode.set(bias_mode)
+        effective_bias = effective_bias_for_focus(bias_mode, self.director_top_focus.get())
+        try:
+            bias_strength = min(100, max(0, int(self.l0_bias_strength_percent.get())))
+        except (tk.TclError, ValueError):
+            bias_strength = 100
         shaper = self.input_pipeline.shaper
         with self._input_lock:
-            shaper.configure(mode, strength / 100.0)
-        if not shaper.active:
-            self.l0_shaping_status.set("As written: no shaping")
-        else:
+            shaper.configure(mode, strength / 100.0, bias_mode=effective_bias, bias_strength=bias_strength / 100.0)
+        parts = []
+        if mode != AS_WRITTEN and strength > 0:
             lag = shaper.nominal_lag_ms()
-            extra = (f" · adds ~{lag:.0f} ms on steady strokes" if lag >= 1
-                     else " · no delay unless a limit is reached")
-            self.l0_shaping_status.set(f"{mode} {strength}%{extra}")
+            extra = (f" (~{lag:.0f} ms)" if lag >= 1 else "")
+            parts.append(f"{mode} {strength}%{extra}")
+        if bias_mode == BIAS_AUTO:
+            parts.append(f"Auto bias -> {effective_bias}" + (f" {bias_strength}%" if effective_bias != BIAS_OFF else ""))
+        elif effective_bias != BIAS_OFF and bias_strength > 0:
+            parts.append(f"{effective_bias} {bias_strength}%")
+        self.l0_shaping_status.set(" · ".join(parts) if parts else "As written: no shaping")
         try:
             smoothing = min(100, max(0, int(self.timeline_script_smoothing_percent.get())))
         except (tk.TclError, ValueError):
             smoothing = 0
         self.timeline.set_script_smoothing(smoothing / 100.0)
+        self.timeline.set_script_bias(effective_bias, bias_strength / 100.0)
 
     def _prepare_local_input(self, value: float, now: float) -> None:
         if not self._input_ready:

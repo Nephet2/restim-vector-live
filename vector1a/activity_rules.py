@@ -434,6 +434,8 @@ class ActivityRuleEngine:
         lookahead_confirm_seconds: float = 10.0,
         min_hold_seconds: float = 12.0,
         manual_hold_seconds: float = 120.0,
+        stale_rotate_enabled: bool = False,
+        stale_rotate_seconds: float = 120.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.rules: list[ActivityRule] = list(rules) if rules is not None else default_activity_rules()
@@ -441,11 +443,14 @@ class ActivityRuleEngine:
         self.lookahead_confirm_seconds = max(2.0, float(lookahead_confirm_seconds))
         self.min_hold_seconds = max(1.0, float(min_hold_seconds))
         self.manual_hold_seconds = max(0.0, float(manual_hold_seconds))
+        self.stale_rotate_enabled = bool(stale_rotate_enabled)
+        self.stale_rotate_seconds = max(10.0, float(stale_rotate_seconds))
         self.clock = clock
         self.live_l0 = LiveL0Analyzer()
 
         self.active_rule_name: str | None = None
         self._last_switch_at: float = -1e9
+        self._active_since: float | None = None
         self._candidate_name: str | None = None
         self._candidate_since: float = 0.0
         self._scheduled_rule: ActivityRule | None = None
@@ -461,6 +466,7 @@ class ActivityRuleEngine:
     def notify_manual_override(self, now: float | None = None) -> None:
         t = self.clock() if now is None else float(now)
         self._manual_hold_until = t + self.manual_hold_seconds
+        self._active_since = t
         self._candidate_name = None
         self._scheduled_rule = None
         self._scheduled_at = None
@@ -469,12 +475,51 @@ class ActivityRuleEngine:
     def reset_state(self) -> None:
         self.active_rule_name = None
         self._last_switch_at = -1e9
+        self._active_since = None
         self._candidate_name = None
         self._candidate_since = 0.0
         self._scheduled_rule = None
         self._scheduled_at = None
         self._scheduled_features = None
         self._manual_hold_until = -1e9
+
+    def _next_enabled_rule(self) -> ActivityRule | None:
+        """Return the next enabled rule with actions after active_rule_name (wrapping around)."""
+        eligible = [r for r in self.rules if r.enabled and r.has_actions()]
+        if not eligible:
+            return None
+        if self.active_rule_name is None:
+            return eligible[0]
+        names = [r.name for r in eligible]
+        if self.active_rule_name in names:
+            idx = names.index(self.active_rule_name)
+            return eligible[(idx + 1) % len(eligible)]
+        return eligible[0]
+
+    def _maybe_stale_rotate(self, t: float, base_status: str) -> ActivityRule | None:
+        """If stale-scene rotation is enabled and no sustained change occurred for stale_rotate_seconds, advance."""
+        if not self.stale_rotate_enabled or self.stale_rotate_seconds <= 0.0:
+            self.last_status = base_status
+            return None
+        if self._active_since is None:
+            self._active_since = t
+        threshold = max(self.min_hold_seconds, self.stale_rotate_seconds)
+        elapsed = t - self._active_since
+        if elapsed >= threshold:
+            nxt = self._next_enabled_rule()
+            if nxt is not None and (nxt.name != self.active_rule_name or self.active_rule_name is None):
+                self.active_rule_name = nxt.name
+                self._last_switch_at = t
+                self._active_since = t
+                self._candidate_name = None
+                self._scheduled_rule = None
+                self._scheduled_at = None
+                self._scheduled_features = None
+                self.last_status = f"Auto-rotated → {nxt.name} (after {int(round(threshold))}s steady)"
+                return nxt
+        rem = max(1, int(math.ceil(threshold - elapsed)))
+        self.last_status = f"{base_status} · next preset in {rem}s"
+        return None
 
     def _first_match(self, f: WaveformFeatures) -> ActivityRule | None:
         for rule in self.rules:
@@ -583,6 +628,7 @@ class ActivityRuleEngine:
                 if offset_s <= 0.5 and hold_rem <= 0.0:
                     self.active_rule_name = target_rule.name
                     self._last_switch_at = t
+                    self._active_since = t
                     self._scheduled_rule = None
                     self._scheduled_at = None
                     self._scheduled_features = None
@@ -596,24 +642,23 @@ class ActivityRuleEngine:
                 return None
             self._scheduled_rule = None
             self._scheduled_at = None
-            self.last_status = (
+            base_status = (
                 f"Active: {self.active_rule_name}" if self.active_rule_name else "Holding (no sustained scene change)"
             )
-            return None
+            return self._maybe_stale_rotate(t, base_status)
 
         # 2. Trailing live-L0 fallback with hysteresis
         matched = self._first_match(cur)
         if matched is None:
             self._candidate_name = None
-            self.last_status = (
+            base_status = (
                 f"Active: {self.active_rule_name}" if self.active_rule_name else "No rule matched"
             )
-            return None
+            return self._maybe_stale_rotate(t, base_status)
 
         if matched.name == self.active_rule_name:
             self._candidate_name = None
-            self.last_status = f"Active: {matched.name}"
-            return None
+            return self._maybe_stale_rotate(t, f"Active: {matched.name}")
 
         persists_ahead = ahead is not None and matched.matches(ahead)
         if ahead is not None and not persists_ahead:
@@ -636,6 +681,7 @@ class ActivityRuleEngine:
 
         self.active_rule_name = matched.name
         self._last_switch_at = t
+        self._active_since = t
         self._candidate_name = None
         self.last_status = f"Switched → {matched.name}"
         return matched
