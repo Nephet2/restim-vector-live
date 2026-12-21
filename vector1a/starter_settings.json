@@ -697,17 +697,13 @@
       "motion_rising_volume_multiplier": 1.0
     }
   },
-  "frequency_damping": 10.0,
   "l0_bias_mode": "Auto (follow Top Focus)",
   "l0_bias_strength_percent": 100,
   "l0_shaping_mode": "Virtual inertia",
   "l0_shaping_strength_percent": 50,
   "pulse_duty_cycle": true,
-  "pulse_frequency_damping": 10.0,
   "pulse_restless": 0.0,
-  "pulse_rise_damping": 10.0,
   "pulse_smoothing_seconds": 0.0,
-  "pulse_width_damping": 10.0,
   "simple_mode": true,
   "volume_envelope_advance": "ma+attack",
   "volume_envelope_attack": 0.2,
