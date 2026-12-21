@@ -1037,7 +1037,7 @@ class VectorApp:
             return
         if self.simple_mode.get():
             self.simple_mode.set(False)
-            self._on_simple_mode_changed()
+            self._on_simple_mode_changed(save=False)
         tab_key, widget = target
         if tab_key == "signal" and title in ("Rolling Variety", "Script modifiers") and not self.advanced_mode.get():
             self.advanced_mode.set(True)
