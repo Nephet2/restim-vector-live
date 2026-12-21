@@ -50,9 +50,13 @@ def build_navigation(app):
 
     ttk.Separator(controls, orient="vertical").pack(side="left", fill="y", padx=6)
     ttk.Checkbutton(
+        controls, text="Easy Mode", variable=app.simple_mode,
+        command=app._on_simple_mode_changed,
+    ).pack(side="left", padx=(4, 6))
+    ttk.Checkbutton(
         controls, text="Advanced tuning", variable=app.advanced_mode,
         command=app._on_advanced_mode_changed,
-    ).pack(side="left", padx=(4, 8))
+    ).pack(side="left", padx=(0, 8))
 
     # Right side: Help menu + Tools quick menu + Director status
     ttk.Label(controls, textvariable=app.director_status, width=20, anchor="e", foreground="#4b5563").pack(
@@ -62,6 +66,8 @@ def build_navigation(app):
     help_btn = ttk.Menubutton(controls, text="Help")
     help_menu = tk.Menu(help_btn, tearoff=False)
     help_menu.add_command(label="Quick Setup Guide", command=app.show_setup_guide)
+    help_menu.add_command(label="Copy AI Setup Guide (for Claude / ChatGPT)", command=app.copy_ai_setup_guide)
+    help_menu.add_separator()
     help_menu.add_command(label="Volume & Response", command=app.show_volume_guide)
     help_menu.add_command(label="Pulse Ratios & Lag", command=app.show_pulse_guide)
     help_menu.add_command(label="Motion Controls", command=app.show_motion_guide)

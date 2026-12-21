@@ -350,6 +350,7 @@ class VectorApp:
         "timeline_auto_plan_events", "timeline_auto_plan_density",
         "activity_rules_enabled", "activity_rules_min_hold", "activity_rules_allow_with_director",
         "activity_rules_stale_rotate_enabled", "activity_rules_stale_rotate_seconds",
+        "simple_mode",
         "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent",
         "l0_bias_mode", "l0_bias_strength_percent", "l0_sync_trim_ms",
         "four_phase_host", "four_phase_port",
@@ -417,6 +418,7 @@ class VectorApp:
         root.title(f"Vector 1A {__version__}")
         root.geometry("1220x840")
         root.minsize(980, 720)
+        self.simple_mode = tk.BooleanVar(value=False)
         self.advanced_mode = tk.BooleanVar(value=False)
         self.validation_status = tk.StringVar(value="")
         self._help_window = None
@@ -923,6 +925,8 @@ class VectorApp:
         self.root.after(350, self._auto_start_session)
         self.root.after(450, self._auto_start_director)
         if self._first_run:
+            self.simple_mode.set(True)
+            self._on_simple_mode_changed(save=False)
             self.root.after(500, self.show_setup_guide)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -970,6 +974,50 @@ class VectorApp:
         if banner is not None and banner.winfo_ismapped():
             banner.grid_remove()
 
+    def _on_simple_mode_changed(self, *, save: bool = True) -> None:
+        simple = getattr(self, "_simple_view", None)
+        tab_bar = getattr(self, "_tab_bar", None)
+        nb = getattr(self, "main_notebook", None)
+        if simple is None or tab_bar is None or nb is None:
+            return
+        if self.simple_mode.get():
+            tab_bar.grid_remove()
+            nb.grid_remove()
+            simple.grid()
+        else:
+            simple.grid_remove()
+            tab_bar.grid()
+            nb.grid()
+        if save:
+            self._save_settings()
+
+    def copy_ai_setup_guide(self) -> None:
+        guide = (
+            "I am setting up Vector 1A (a real-time motion-to-ReStim engine) and optionally "
+            "Gwendolyn Direct (a local AI Director). Please walk me through setup step by step.\n\n"
+            "Architecture & Default Ports:\n"
+            "1. ReStim (Primary output): WebSocket on ws://127.0.0.1:12346 (enable T-Code / WebSocket in ReStim).\n"
+            "   Optional Prostate/Secondary ReStim: ws://127.0.0.1:12347.\n"
+            "2. Motion Input (pick ONE):\n"
+            "   - Direct Funscript: Click 'Load Funscript...' in Vector 1A (syncs automatically with VLC/MPC-HC/MPV).\n"
+            "   - OR MultiFunPlayer (MFP): Send L0 over UDP to 127.0.0.1:12345 (Vector's 'Start MFP Input').\n"
+            "3. Vector 1A Director API (for Gwendolyn Direct): http://127.0.0.1:11436 (enabled by default).\n"
+            "4. Optional Gwendolyn Direct: Connects to Vector at http://127.0.0.1:11436 and a local OpenAI-compatible "
+            "LLM (Ollama / LM Studio / llama.cpp). Start with Easy Mode in Vector 1A.\n\n"
+            "Ask me what hardware I have (ReStim box, video player, GPU/VRAM) and guide me one step at a time."
+        )
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(guide)
+            self.root.update_idletasks()
+            messagebox.showinfo(
+                "AI Setup Guide Copied",
+                "Copied the Vector 1A + Gwendolyn setup context to your clipboard.\n\n"
+                "Paste it into Claude, ChatGPT, or Gemini and ask it to walk you through setup step by step!",
+            )
+        except Exception:
+            pass
+
     def _on_advanced_mode_changed(self) -> None:
         adv = getattr(self, "_advanced_frame", None)
         notice = getattr(self, "_advanced_notice", None)
@@ -987,6 +1035,9 @@ class VectorApp:
         target = getattr(self, "area_targets", {}).get(title)
         if target is None:
             return
+        if self.simple_mode.get():
+            self.simple_mode.set(False)
+            self._on_simple_mode_changed()
         tab_key, widget = target
         if tab_key == "signal" and title in ("Rolling Variety", "Script modifiers") and not self.advanced_mode.get():
             self.advanced_mode.set(True)
@@ -1223,6 +1274,7 @@ class VectorApp:
         build_navigation(self)
         build_tabs(self)
         self._on_advanced_mode_changed()
+        self._on_simple_mode_changed(save=False)
 
     def _set_mfp_status(self, text: str) -> None:
         self._record_connection_event("MFP", text)

@@ -45,11 +45,13 @@ def build_tabs(app) -> None:
 
     tab_bar = tk.Frame(workspace, background="#cbd5e1", padx=3, pady=3)
     tab_bar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+    app._tab_bar = tab_bar
 
     notebook = ttk.Notebook(workspace, style="Flat.TNotebook")
     notebook.grid(row=1, column=0, sticky="nsew")
     app.main_notebook = notebook
     app.content = notebook
+    app._workspace_frame = workspace
     app.tabs = {}
     app.tab_scrolls = {}
     app.area_targets = {}
@@ -108,6 +110,130 @@ def build_tabs(app) -> None:
     app._sync_tab_styles = sync_tab_styles
     notebook.select(0)
     sync_tab_styles()
+
+    app._simple_view = build_simple_view(app, workspace)
+    app._simple_view.grid(row=0, column=0, rowspan=2, sticky="nsew")
+    app._simple_view.grid_remove()
+
+
+def build_simple_view(app, parent: tk.Widget) -> ttk.Frame:
+    """Clean, cockpit-free Easy Mode view with a 3-step checklist and 4 essential controls."""
+    outer = ttk.Frame(parent, padding=14)
+    outer.columnconfigure(0, weight=1)
+
+    banner = tk.Frame(outer, background="#eff6ff", padx=12, pady=10, highlightthickness=1, highlightbackground="#bfdbfe")
+    banner.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+    tk.Label(
+        banner,
+        text="Vector 1A — Easy Mode",
+        background="#eff6ff", foreground="#1e3a8a",
+        font=("TkDefaultFont", 12, "bold"),
+    ).pack(anchor="w")
+    tk.Label(
+        banner,
+        text="Just the essentials to get running in under 2 minutes. All advanced tuning tabs stay one click away.",
+        background="#eff6ff", foreground="#1e40af",
+        font=("TkDefaultFont", 9),
+    ).pack(anchor="w", pady=(2, 0))
+
+    # Card 1: 3-Step Quick Start
+    steps = ttk.LabelFrame(outer, text="3-Step Quick Start", padding=12)
+    steps.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+    steps.columnconfigure(2, weight=1)
+
+    # Step 1: Connect ReStim
+    tk.Label(steps, text=" 1 ", background="#1d4ed8", foreground="#ffffff", font=("TkDefaultFont", 9, "bold")).grid(row=0, column=0, padx=(0, 8), pady=5)
+    ttk.Label(steps, text="Connect ReStim:", font=("TkDefaultFont", 9, "bold")).grid(row=0, column=1, sticky="w", padx=(0, 8))
+    s1 = ttk.Frame(steps)
+    s1.grid(row=0, column=2, sticky="ew", pady=5)
+    ttk.Button(s1, text="Connect Primary ReStim", command=app.connect_restim).pack(side="left", padx=(0, 6))
+    ttk.Button(s1, text="Connect Prostate (optional)", command=app.connect_prostate).pack(side="left", padx=(0, 10))
+    ttk.Label(s1, textvariable=app.restim_status, foreground="#334155").pack(side="left")
+
+    # Step 2: Motion Source
+    tk.Label(steps, text=" 2 ", background="#0f766e", foreground="#ffffff", font=("TkDefaultFont", 9, "bold")).grid(row=1, column=0, padx=(0, 8), pady=5)
+    ttk.Label(steps, text="Choose Motion:", font=("TkDefaultFont", 9, "bold")).grid(row=1, column=1, sticky="w", padx=(0, 8))
+    s2 = ttk.Frame(steps)
+    s2.grid(row=1, column=2, sticky="ew", pady=5)
+    ttk.Button(s2, text="Load Funscript…", command=app._timeline_browse).pack(side="left", padx=(0, 6))
+    ttk.Button(s2, text="Start MFP Input", command=app.start_listener).pack(side="left", padx=(0, 10))
+    ttk.Label(s2, textvariable=app.timeline_file_display, foreground="#334155").pack(side="left")
+
+    # Step 3: Start / Stop
+    tk.Label(steps, text=" 3 ", background="#15803d", foreground="#ffffff", font=("TkDefaultFont", 9, "bold")).grid(row=2, column=0, padx=(0, 8), pady=5)
+    ttk.Label(steps, text="Session Control:", font=("TkDefaultFont", 9, "bold")).grid(row=2, column=1, sticky="w", padx=(0, 8))
+    s3 = ttk.Frame(steps)
+    s3.grid(row=2, column=2, sticky="ew", pady=5)
+    ttk.Button(s3, text="Start / Resume", command=app.resume).pack(side="left", padx=(0, 6))
+    ttk.Button(s3, text="Neutral (Pause Feel)", command=app.neutral).pack(side="left", padx=(0, 6))
+    tk.Button(
+        s3, text="STOP ALL", command=app.stop,
+        background="#b91c1c", foreground="#ffffff", activebackground="#991b1b",
+        activeforeground="#ffffff", relief="flat", padx=12, pady=3,
+        font=("TkDefaultFont", 9, "bold"), cursor="hand2",
+    ).pack(side="left", padx=(0, 10))
+
+    # Card 2: Essential Feel Controls (just 4 clean controls)
+    feel = ttk.LabelFrame(outer, text="Essential Feel Controls", padding=12)
+    feel.grid(row=2, column=0, sticky="ew", pady=(0, 12))
+    feel.columnconfigure(1, weight=1)
+
+    ttk.Label(feel, text="Base Volume (0–100%):").grid(row=0, column=0, sticky="w", padx=(0, 10), pady=6)
+    vol_row = ttk.Frame(feel)
+    vol_row.grid(row=0, column=1, sticky="ew", pady=6)
+    vol_scale = ttk.Scale(
+        vol_row, from_=0.0, to=1.0, variable=app.volume,
+        command=lambda _v: app.applier.schedule(),
+    )
+    vol_scale.pack(side="left", fill="x", expand=True, padx=(0, 8))
+    vol_spin = ttk.Spinbox(vol_row, from_=0.0, to=1.0, increment=0.05, textvariable=app.volume, width=6)
+    vol_spin.pack(side="left")
+    app.applier.bind_spinbox(vol_spin)
+
+    ttk.Label(feel, text="Top Focus (4-phase):").grid(row=1, column=0, sticky="w", padx=(0, 10), pady=6)
+    top_box = ttk.Combobox(
+        feel, textvariable=app.director_top_focus,
+        values=app.TOP_FOCUS_PROFILE_NAMES, state="readonly", width=26,
+    )
+    top_box.grid(row=1, column=1, sticky="w", pady=6)
+    app.applier.bind_combobox(top_box)
+
+    ttk.Label(feel, text="Feel / Symphony Mix:").grid(row=2, column=0, sticky="w", padx=(0, 10), pady=6)
+    mix_box = ttk.Combobox(
+        feel, textvariable=app.pulse_symphony_preset,
+        values=tuple(PULSE_SYMPHONY_PRESETS.keys()), state="readonly", width=26,
+    )
+    mix_box.grid(row=2, column=1, sticky="w", pady=6)
+    mix_box.bind("<<ComboboxSelected>>", lambda _e: app._apply_pulse_symphony_preset())
+
+    ttk.Label(feel, text="Stroke Bias:").grid(row=3, column=0, sticky="w", padx=(0, 10), pady=6)
+    bias_box = ttk.Combobox(
+        feel, textvariable=app.l0_bias_mode,
+        values=BIAS_MODES, state="readonly", width=26,
+    )
+    bias_box.grid(row=3, column=1, sticky="w", pady=6)
+    app.applier.bind_combobox(bias_box)
+
+    # Card 3: Optional AI Director & Help
+    footer = ttk.Frame(outer)
+    footer.grid(row=3, column=0, sticky="ew")
+    ttk.Button(
+        footer,
+        text="Copy AI Setup Guide (for Claude / ChatGPT)",
+        command=app.copy_ai_setup_guide,
+    ).pack(side="left", padx=(0, 8))
+    ttk.Button(
+        footer,
+        text="Quick Setup Guide",
+        command=app.show_setup_guide,
+    ).pack(side="left")
+    ttk.Button(
+        footer,
+        text="Open Full Cockpit (All 5 Tabs) →",
+        command=lambda: (app.simple_mode.set(False), app._on_simple_mode_changed()),
+    ).pack(side="right")
+
+    return outer
 
 
 # Primary Spatial and Top Focus shape the E1-E4 electrodes, so they only exist on 4-phase output.
