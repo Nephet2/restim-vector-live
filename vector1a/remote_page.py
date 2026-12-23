@@ -440,8 +440,12 @@ REMOTE_PAGE_HTML = r"""<!DOCTYPE html>
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.classList.remove("show"); }, 2600);
   }
   function showPin(msg) {
-    $("#pinView").classList.add("show"); $("#pinMsg").textContent = msg || "";
-    $("#pinInput").value = ""; setTimeout(function () { $("#pinInput").focus(); }, 50);
+    var view = $("#pinView");
+    var wasOpen = view.classList.contains("show");
+    view.classList.add("show"); $("#pinMsg").textContent = msg || "";
+    if (!wasOpen) {
+      $("#pinInput").value = ""; setTimeout(function () { $("#pinInput").focus(); }, 50);
+    }
   }
   function api(method, path, body) {
     var opts = { method: method, cache: "no-store",

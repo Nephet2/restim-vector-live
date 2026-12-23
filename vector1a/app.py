@@ -2933,6 +2933,37 @@ class VectorApp:
                     request.status, request.response = 200, self._director_controller_state()
                 elif request.method == "GET" and request.path == "/v1/capabilities":
                     request.status, request.response = 200, {"ok": True, **self._director_capabilities()}
+                elif request.method == "GET" and request.path.startswith("/v1/signal-quality"):
+                    request.status, request.response = 200, self._signal_quality_snapshot(request.path)
+                elif request.method == "POST" and request.path == "/v1/pressure/config":
+                    request.status, request.response = self._pressure_config_update(request.body)
+                elif request.method == "POST" and request.path == "/v1/pressure/connect":
+                    try:
+                        self.pressure_control.sensor.connect()
+                        request.status, request.response = 200, {"ok": True, "sensor": self.pressure_control.sensor.snapshot()}
+                    except Exception as exc:
+                        request.status, request.response = 500, {"ok": False, "error": str(exc)}
+                elif request.method == "POST" and request.path == "/v1/semantic/civet-mode":
+                    try:
+                        body = request.body or {}
+                        if "auto_mode" in body or "denial_arc" in body:
+                            self.pressure_control.set_auto_mode(
+                                enabled=body.get("auto_mode"),
+                                denial_arc=body.get("denial_arc"),
+                            )
+                        mode = str(body.get("mode") or body.get("civet_mode") or "").strip()
+                        chosen = self.pressure_control.civet_mode
+                        if mode:
+                            chosen = self.pressure_control.set_volume_preset(
+                                mode, reanchor=bool(body.get("reanchor", True))
+                            )
+                        request.status, request.response = 200, {
+                            "ok": True,
+                            "civet_mode": chosen,
+                            "pressure_control": self.pressure_control.snapshot(),
+                        }
+                    except Exception as exc:
+                        request.status, request.response = 400, {"ok": False, "error": str(exc)}
                 elif request.method == "POST" and request.path == "/v1/preset":
                     preset = str(request.body.get("preset", "")).strip()
                     if preset not in ("Baseline", "A", "B"):
@@ -3279,7 +3310,7 @@ class VectorApp:
         else:
             address = self.director_server.address
             port = address[1] if address else self.director_port.get()
-            status.set(f"Tablet: http://{self._lan_address()}:{port}/remote   PIN {self.director_remote_pin.get()}")
+            status.set(f"Tablet: http://{self._lan_address()}:{port}/remote  |  VR HUD: http://{self._lan_address()}:{port}/hud   PIN {self.director_remote_pin.get()}")
 
     def _director_lan_remote_changed(self) -> None:
         """Rebind the listener: 0.0.0.0 with the remote on, loopback with it off."""
@@ -3300,6 +3331,69 @@ class VectorApp:
         self._configure_remote_guard()
         self._refresh_remote_status()
         self._save_settings()
+
+    def _signal_quality_snapshot(self, path: str = "/v1/signal-quality") -> dict:
+        """GET /v1/signal-quality[?output=prostate]: last 10 s of V0/C0/P0/P3/P1 for the VR HUD."""
+        import re as _re
+        want_prostate = "prostate" in str(path or "").lower()
+        client = self.prostate_restim if want_prostate else self.restim
+        history = list(client.tcode_history()) if hasattr(client, "tcode_history") else []
+        now = time.monotonic()
+        window_s = 10.0
+        axes = ("V0", "C0", "P0", "P3", "P1")
+        raw_series: dict[str, list[tuple[float, float]]] = {ax: [] for ax in axes}
+        token_re = _re.compile(r"\b(V0|C0|P0|P1|P3)(\d+)")
+        for ts, msg in history:
+            dt = ts - now
+            if dt < -window_s:
+                continue
+            for m in token_re.finditer(msg):
+                ax, digits = m.group(1), m.group(2)
+                if ax in raw_series and digits:
+                    val = int(digits) / (10 ** len(digits)) * 100.0
+                    raw_series[ax].append((round(dt, 3), round(val, 2)))
+        series = {}
+        stats = {}
+        for ax in axes:
+            pts = raw_series[ax]
+            if len(pts) > 180:
+                step = len(pts) / 180.0
+                pts = [pts[int(i * step)] for i in range(180)]
+            series[ax] = pts
+            if pts:
+                vals = [p[1] for p in pts]
+                stats[ax] = {"latest": vals[-1], "min": min(vals), "max": max(vals), "count": len(raw_series[ax])}
+            else:
+                stats[ax] = {"latest": None, "min": None, "max": None, "count": 0}
+        return {
+            "ok": True,
+            "output": "prostate" if want_prostate else "primary",
+            "connected": bool(getattr(client, "connected", False)),
+            "window_s": window_s,
+            "series": series,
+            "stats": stats,
+        }
+
+    def _pressure_config_update(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/pressure/config: live Civet Primary/Prostate curve & toggle control for VR HUD."""
+        pc = self.pressure_control
+        try:
+            settings = dict(pc.settings)
+            for key in ("vol_civ_low", "vol_civ_high", "vol_min", "vol_hold", "vol_recovery", "vol_average", "vol_deadband", "vol_track"):
+                if key in body and body[key] is not None:
+                    settings[key] = float(body[key])
+            if "volume_mode" in body and body["volume_mode"] in ("ab", "curve"):
+                settings["volume_mode"] = body["volume_mode"]
+            for ckey in ("vol_curve", "prostate_vol_curve"):
+                if isinstance(body.get(ckey), dict):
+                    settings[ckey] = body[ckey]
+            enabled = pc.enabled if "enabled" not in body else bool(body["enabled"])
+            prostate_enabled = pc.prostate_vol_enabled if "prostate_vol_enabled" not in body else bool(body["prostate_vol_enabled"])
+            pc.configure(settings, enabled, prostate_vol_enabled=prostate_enabled)
+            pc.save()
+            return 200, {"ok": True, "pressure_control": pc.snapshot()}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
 
     def _remote_state(self) -> dict:
         """GET /v1/remote/state: the small slice of state the tablet page polls once a second."""

@@ -571,7 +571,7 @@ class ReStimWebSocketClient(_ReconnectClient):
         if length >= 126: header = bytearray((0x81, 0xFE)) + struct.pack("!H", length)
         return bytes(header) + mask + bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
 
-    def _send_message(self, message: str, neutral: str) -> bool:
+    def _send_message(self, message: str, neutral: str, *, channel: str = "primary") -> bool:
         pressure = getattr(self, 'pressure_control', None)
         original_volume = next((token for token in message.split() if token[:2].upper() == 'V0'), None)
         suppressed = getattr(self, "suppressed_axes", frozenset())
@@ -590,10 +590,15 @@ class ReStimWebSocketClient(_ReconnectClient):
                     self._tcode_history.append((time.monotonic(), neutral))
                     self._needs_neutral = False
                     self.status("Recovered safely; output resumed")
-                if pressure is not None and pressure.enabled:
-                    if 'V0' in suppressed and original_volume:
-                        message += ' ' + original_volume
-                    message = pressure.tcode(message)
+                if pressure is not None:
+                    if channel == "prostate" and getattr(pressure, "prostate_vol_enabled", False):
+                        if 'V0' in suppressed and original_volume:
+                            message += ' ' + original_volume
+                        message = pressure.prostate_tcode(message)
+                    elif pressure.enabled:
+                        if 'V0' in suppressed and original_volume:
+                            message += ' ' + original_volume
+                        message = pressure.tcode(message)
                 self._socket.sendall(self._frame(message))
                 self._sent()
                 self._tcode_history.append((self._last_send, message))
@@ -612,7 +617,7 @@ class ReStimWebSocketClient(_ReconnectClient):
             message += " " + format_command("P2", min(1.0, max(0.0, pulse_interval_random)))
         neutral = " ".join((format_command("L0", .5), format_command("L1", .5),
                             format_command("V0", 0.0)))
-        return self._send_message(message, neutral)
+        return self._send_message(message, neutral, channel="prostate")
 
     def send_primary(self, alpha: float, beta: float,
                      electrodes: tuple[float, float, float, float], volume: float,
@@ -656,5 +661,5 @@ class ReStimWebSocketClient(_ReconnectClient):
         neutral = " ".join([format_command(axis, .5)
                             for axis in ("E1", "E2", "E3", "E4")] +
                            [format_command("V0", 0.0)])
-        return self._send_message(message, neutral)
+        return self._send_message(message, neutral, channel="primary")
 

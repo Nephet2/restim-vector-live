@@ -8,6 +8,7 @@ Restim volume and the Handy stroke each have two modes:
   recovery ramp once pressure decays past a small dead band (pressure_loop.py).
   Optional baseline tracking lets CivLOW follow a slow pressure average."""
 from array import array
+from collections import deque
 import json
 import math
 from pathlib import Path
@@ -26,6 +27,7 @@ DEFAULTS = dict(lower=21.0, upper=22.0, reduction=20.0, response=.25, recovery=2
                 volume_mode='ab', vol_civ_low=21.0, vol_civ_high=23.0, vol_average=.5, vol_hold=5.0,
                 vol_recovery=2.0, vol_deadband=3.0, vol_min=40.0, vol_track=0.0,
                 vol_curve=dict(points=[[0, 100], [100, 0]], interpolation='smooth'),
+                prostate_vol_curve=dict(points=[[0, 75], [50, 92], [100, 98]], interpolation='smooth'),
                 glide_civ_low=21.0, glide_civ_high=23.0, glide_average=.5, glide_hold=5.0,
                 glide_recovery=2.0, glide_deadband=3.0, glide_min=0.0, glide_track=0.0,
                 glide_curve=dict(points=[[0, 100], [100, 0]], interpolation='smooth'),
@@ -51,22 +53,69 @@ NUMBERS = [('lower',-100,500), ('upper',-100,500), ('reduction',0,100), ('respon
            ('mb_twirl_civ_low',-100,500), ('mb_twirl_civ_high',-100,500), ('mb_twirl_average',0,10),
            ('mb_twirl_hold',0,90), ('mb_twirl_recovery',.02,30), ('mb_twirl_deadband',0,25),
            ('mb_twirl_min',0,100), ('mb_twirl_track',0,600)]
-CURVE_KEYS = ('stroke_curve', 'vol_curve', 'glide_curve', 'mb_speed_curve', 'mb_twirl_curve')
+CURVE_KEYS = ('stroke_curve', 'vol_curve', 'prostate_vol_curve', 'glide_curve', 'mb_speed_curve', 'mb_twirl_curve')
 MODES = ('ab', 'curve')
+CIVET_VOLUME_PRESETS = {
+    'escalate': {
+        'label': 'Escalate',
+        'vol_min': 0.0,
+        'vol_curve': {'points': [[0, 90], [100, 100]], 'interpolation': 'smooth'},
+        'prostate_vol_curve': {'points': [[0, 90], [100, 100]], 'interpolation': 'smooth'},
+        'narration_cue': 'Civet is in Escalate mode: clenching rewards him by raising both primary and prostate intensity together (90% to 100%).',
+    },
+    'neutral': {
+        'label': 'Neutral',
+        'vol_min': 0.0,
+        'vol_curve': {'points': [[0, 90], [100, 90]], 'interpolation': 'linear'},
+        'prostate_vol_curve': {'points': [[0, 90], [100, 90]], 'interpolation': 'linear'},
+        'narration_cue': 'Civet is in Neutral mode: steady 90% baseline on both channels while Civet observes quietly.',
+    },
+    'deescalate': {
+        'label': 'De-escalate',
+        'vol_min': 0.0,
+        'vol_curve': {'points': [[0, 90], [100, 80]], 'interpolation': 'smooth'},
+        'prostate_vol_curve': {'points': [[0, 90], [100, 80]], 'interpolation': 'smooth'},
+        'narration_cue': 'Civet is in De-escalate mode: clenching gently eases both primary and prostate down (90% to 80%) to calm and ground him.',
+    },
+    'denial': {
+        'label': 'Denial',
+        'vol_min': 0.0,
+        'vol_curve': {'points': [[0, 100], [100, 40]], 'interpolation': 'smooth'},
+        'prostate_vol_curve': {'points': [[0, 75], [50, 92], [100, 98]], 'interpolation': 'smooth'},
+        'narration_cue': 'Civet is in Denial mode: clenching pulls primary away (100% down to 40%) while driving prostate up (75% to 98%), triggering teasing, ineffectual clenches.',
+    },
+}
 REVISION_STEP = .02     # replan the Handy only when the plan is off by >= 2% of stroke
 REVISION_SECONDS = .5   # and at most twice a second
 
 
 def loop_settings(settings, which):
-    """The CurveLoop view of the stroke ('stroke'), volume ('vol') or VacuGlide ('glide') settings."""
+    """The CurveLoop view of the stroke ('stroke'), volume ('vol'), prostate volume ('prostate_vol') or VacuGlide ('glide') settings."""
     if which == 'stroke':
         keys = dict(civ_low='civ_low', civ_high='civ_high', average='stroke_average', hold='stroke_hold',
                     deadband='stroke_deadband', min='stroke_min', curve='stroke_curve',
                     recovery='stroke_recovery', track='stroke_track')
+    elif which == 'prostate_vol':
+        return dict(
+            civ_low=settings['vol_civ_low'],
+            civ_high=settings['vol_civ_high'],
+            average=settings['vol_average'],
+            hold=settings['vol_hold'],
+            deadband=settings['vol_deadband'],
+            min=0.0,
+            curve=settings['prostate_vol_curve'],
+            recovery=settings['vol_recovery'],
+            track=settings['vol_track'],
+        )
     else:
         keys = {name: f'{which}_{name}' for name in
                 ('civ_low', 'civ_high', 'average', 'hold', 'deadband', 'min', 'curve', 'recovery', 'track')}
     return {name: settings[key] for name, key in keys.items()}
+
+
+def _is_positive_curve(curve):
+    pts = (curve or {}).get('points') or []
+    return len(pts) >= 2 and float(pts[-1][1]) > float(pts[0][1])
 
 
 class PressureControl:
@@ -91,6 +140,19 @@ class PressureControl:
         self.stroke_last = clock()
         self.stroke_loop = CurveLoop(clock())
         self.volume_loop = CurveLoop(clock())
+        # Independent Prostate Restim volume curve (shares CivLOW–CivHIGH with Primary).
+        self.prostate_vol_enabled = False
+        self.prostate_vol_current = 1.0
+        self.prostate_vol_loop = CurveLoop(clock())
+        self.civet_mode = 'custom'
+        # Adaptive Civet Auto-Mode (20 s pressure trend state machine).
+        self.auto_civet_mode = False
+        self.auto_civet_denial_arc = True
+        self._trend_samples = deque()  # (monotonic_t, pressure_kpa)
+        self._last_mode_switch_at = -1e9
+        self._last_auto_transition = None  # dict(from, to, reason, at)
+        self.trend_20s = 'stable'
+        self.avg_20s = None
         # VacuGlide speed factor (2026-12-04): curve only; 1 = whatever VacuGlide would run anyway.
         self.glide_enabled = False
         self.glide_current = 1.0
@@ -144,8 +206,8 @@ class PressureControl:
     @property
     def active(self):
         """True while any output watches the Civet pressure sensor."""
-        return (self.enabled or self.stroke_enabled or self.glide_enabled
-                or self.mb_speed_enabled or self.mb_twirl_enabled)
+        return (self.enabled or self.prostate_vol_enabled or self.stroke_enabled
+                or self.glide_enabled or self.mb_speed_enabled or self.mb_twirl_enabled)
 
     @property
     def curve_mode(self):
@@ -156,15 +218,17 @@ class PressureControl:
         return self.settings['volume_mode'] == 'curve'
 
     def configure(self, settings, enabled, stroke_enabled=None, glide_enabled=None,
-                  mb_speed_enabled=None, mb_twirl_enabled=None):
+                  mb_speed_enabled=None, mb_twirl_enabled=None, prostate_vol_enabled=None):
         settings = self.validate(settings)
         with self.lock:
             stroke_enabled = self.stroke_enabled if stroke_enabled is None else bool(stroke_enabled)
             glide_enabled = self.glide_enabled if glide_enabled is None else bool(glide_enabled)
             mb_speed_enabled = self.mb_speed_enabled if mb_speed_enabled is None else bool(mb_speed_enabled)
             mb_twirl_enabled = self.mb_twirl_enabled if mb_twirl_enabled is None else bool(mb_twirl_enabled)
+            prostate_vol_enabled = self.prostate_vol_enabled if prostate_vol_enabled is None else bool(prostate_vol_enabled)
             enabled = bool(enabled)
-            anything = enabled or stroke_enabled or glide_enabled or mb_speed_enabled or mb_twirl_enabled
+            anything = (enabled or prostate_vol_enabled or stroke_enabled
+                        or glide_enabled or mb_speed_enabled or mb_twirl_enabled)
             if anything and not self.sensor.snapshot()['fresh']:
                 raise ValueError('Connect the Civet and wait for a fresh reading first')
             if self.fault and anything:
@@ -180,6 +244,13 @@ class PressureControl:
             if settings['volume_mode'] == 'curve' and enabled and not (self.volume_curve_mode and self.enabled):
                 self.volume_loop.reset(now)
                 self.volume_loop.value = self.current
+            if prostate_vol_enabled and not self.prostate_vol_enabled:
+                pos = _is_positive_curve(settings['prostate_vol_curve'])
+                self.prostate_vol_loop.reset(now, reference=0.0 if pos else 1.0)
+                self.prostate_vol_loop.value = CurveLoop.curve_value(loop_settings(settings, 'prostate_vol'), 0.0)
+                self.prostate_vol_current = self.prostate_vol_loop.value
+            if not prostate_vol_enabled:
+                self.prostate_vol_current = 1.0
             if glide_enabled and not self.glide_enabled:
                 self.glide_loop.reset(now)
                 self.glide_current = 1.0
@@ -199,6 +270,7 @@ class PressureControl:
                 self.mb_twirl_current = 1.0
             self.settings = settings
             self.enabled = enabled
+            self.prostate_vol_enabled = prostate_vol_enabled
             self.stroke_enabled = stroke_enabled
             self.glide_enabled = glide_enabled
             self.mb_speed_enabled = mb_speed_enabled
@@ -216,13 +288,91 @@ class PressureControl:
         pressure = state['pressure_kpa']
         if pressure >= self.settings['upper']: self.reduced = True
         elif pressure <= self.settings['lower']: self.reduced = False
+        if pressure is not None:
+            self._auto_mode_tick(self.clock(), float(pressure))
+
+    def _auto_mode_tick(self, now, pressure):
+        """20-second rolling trend detector & Adaptive Civet Auto-Mode state machine."""
+        self._trend_samples.append((now, pressure))
+        cutoff = now - 20.0
+        while self._trend_samples and self._trend_samples[0][0] < cutoff:
+            self._trend_samples.popleft()
+        if not self._trend_samples:
+            return
+        self.avg_20s = sum(p for _, p in self._trend_samples) / len(self._trend_samples)
+        span = self._trend_samples[-1][0] - self._trend_samples[0][0]
+        if span >= 8.0:
+            mid = now - (span / 2.0)
+            older = [p for t, p in self._trend_samples if t < mid]
+            newer = [p for t, p in self._trend_samples if t >= mid]
+            if older and newer:
+                diff = (sum(newer) / len(newer)) - (sum(older) / len(older))
+                if diff >= 0.10:
+                    self.trend_20s = 'increasing'
+                elif diff <= -0.10:
+                    self.trend_20s = 'decreasing'
+                else:
+                    self.trend_20s = 'stable'
+        if not self.auto_civet_mode or not (self.enabled or self.prostate_vol_enabled):
+            return
+        cur = self.civet_mode if self.civet_mode in CIVET_VOLUME_PRESETS else 'neutral'
+        dwell = now - self._last_mode_switch_at
+
+        # Non-denial narrative arc: stay in Escalate
+        if not self.auto_civet_denial_arc:
+            if cur != 'escalate' and dwell >= 5.0:
+                self._apply_auto_switch('escalate', 'non-denial arc', now, pressure)
+            return
+
+        # Fast-path: averaged pressure reaching CivHIGH in Neutral/De-escalate -> Denial
+        avg_now = (pressure if self.settings['vol_average'] <= 0 or self.volume_loop.average is None
+                   else self.volume_loop.average)
+        if cur in ('neutral', 'deescalate') and avg_now >= self.settings['vol_civ_high'] and dwell >= 5.0:
+            self._apply_auto_switch('denial', 'pressure reached CivHIGH', now, avg_now)
+            return
+
+        # Trend-based transitions (20 s dwell guard to prevent chatter)
+        if span < 12.0 or dwell < 20.0:
+            return
+        nxt = None
+        reason = ''
+        if self.trend_20s == 'increasing':
+            if cur == 'escalate':
+                nxt, reason = 'neutral', '20s average increasing'
+            elif cur == 'neutral':
+                nxt, reason = 'deescalate', '20s average increasing in denial arc'
+            elif cur == 'deescalate':
+                nxt, reason = 'denial', '20s average still increasing in de-escalate'
+        elif self.trend_20s == 'stable':
+            if cur == 'escalate':
+                nxt, reason = 'neutral', '20s average stabilized'
+        elif self.trend_20s == 'decreasing':
+            if cur in ('denial', 'deescalate'):
+                nxt, reason = 'neutral', '20s average decreasing'
+            elif cur == 'neutral':
+                nxt, reason = 'escalate', '20s average decreasing'
+        if nxt and nxt != cur:
+            self._apply_auto_switch(nxt, reason, now, avg_now)
+
+    def _apply_auto_switch(self, target_mode, reason, now, anchor_kpa):
+        prev = self.civet_mode
+        self.set_volume_preset(target_mode, reanchor_kpa=anchor_kpa)
+        self._last_mode_switch_at = now
+        self._last_auto_transition = {
+            'from': prev,
+            'to': target_mode,
+            'reason': reason,
+            'at': now,
+            'civ_low': round(self.settings['vol_civ_low'], 2),
+        }
 
     # --- Restim volume ------------------------------------------------------------
     def _volume_advance(self, now=None):
         """Curve mode: advance the volume loop to now and return its factor."""
         now = self.clock() if now is None else now
         pressure = self.sensor.snapshot()['pressure_kpa']
-        return self.volume_loop.advance(now, pressure, loop_settings(self.settings, 'vol'))
+        pos = _is_positive_curve(self.settings['vol_curve'])
+        return self.volume_loop.advance(now, pressure, loop_settings(self.settings, 'vol'), positive=pos)
 
     def target(self):
         with self.lock:
@@ -284,6 +434,37 @@ class PressureControl:
                 return 'V0' + str(int(int(digits)*gain)).zfill(len(digits))
             # Existing sender emits whitespace-separated tokens. Strip any interval
             # on V0: smoothing is already applied here, not deferred at the receiver.
+            result = re.sub(r'\bV0(\d+)(?:I\d+)?(?=\s|$)', scale, message, flags=re.I)
+            if self.fault and not re.search(r'\bV0\d', result, re.I): result += ' V00000'
+            return result
+
+    def prostate_factor(self, now=None):
+        """Advance the independent Prostate volume curve (shared CivLOW–CivHIGH)."""
+        with self.lock:
+            self._update()
+            if not self.prostate_vol_enabled:
+                self.prostate_vol_current = 1.0
+                return 1.0
+            now = self.clock() if now is None else now
+            if self.fault:
+                self.prostate_vol_current = self.prostate_vol_loop.value = 0.0
+                self.prostate_vol_loop.last = now
+                return 0.0
+            pressure = self.sensor.snapshot()['pressure_kpa']
+            pos = _is_positive_curve(self.settings['prostate_vol_curve'])
+            self.prostate_vol_current = self.prostate_vol_loop.advance(
+                now, pressure, loop_settings(self.settings, 'prostate_vol'), positive=pos)
+            return self.prostate_vol_current
+
+    def prostate_tcode(self, message):
+        """Scale V0 on the Prostate socket using the independent Prostate volume curve."""
+        with self.lock:
+            if not self.prostate_vol_enabled: return message
+            gain = self.prostate_factor()
+            def scale(match):
+                digits = match.group(1)
+                cap = int('9' * len(digits))
+                return 'V0' + str(min(cap, max(0, int(int(digits)*gain)))).zfill(len(digits))
             result = re.sub(r'\bV0(\d+)(?:I\d+)?(?=\s|$)', scale, message, flags=re.I)
             if self.fault and not re.search(r'\bV0\d', result, re.I): result += ' V00000'
             return result
@@ -426,11 +607,22 @@ class PressureControl:
         with self.lock:
             stroke = self.stroke_loop.snapshot(self.settings['stroke_hold'])
             volume = self.volume_loop.snapshot(self.settings['vol_hold'])
+            prostate_vol = self.prostate_vol_loop.snapshot(self.settings['vol_hold'])
             glide = self.glide_loop.snapshot(self.settings['glide_hold'])
             mb_speed = self.mb_speed_loop.snapshot(self.settings['mb_speed_hold'])
             mb_twirl = self.mb_twirl_loop.snapshot(self.settings['mb_twirl_hold'])
             return dict(enabled=self.enabled, stroke_enabled=self.stroke_enabled, reduced=self.reduced,
                         fault=self.fault, volume_factor=self.current, stroke_factor=self.stroke_current,
+                        prostate_vol_enabled=self.prostate_vol_enabled,
+                        prostate_vol_factor=self.prostate_vol_current,
+                        prostate_vol_loop=prostate_vol,
+                        civet_mode=self.civet_mode,
+                        civet_mode_cue=(CIVET_VOLUME_PRESETS.get(self.civet_mode) or {}).get('narration_cue', ''),
+                        auto_civet_mode=self.auto_civet_mode,
+                        auto_civet_denial_arc=self.auto_civet_denial_arc,
+                        trend_20s=self.trend_20s,
+                        avg_20s=round(self.avg_20s, 3) if self.avg_20s is not None else None,
+                        last_auto_transition=dict(self._last_auto_transition) if self._last_auto_transition else None,
                         settings=dict(self.settings), sensor=self.sensor.snapshot(),
                         average_kpa=stroke['average_kpa'], drive=stroke['drive'],
                         curve_target=stroke['curve_target'], decaying=stroke['decaying'],
@@ -439,6 +631,62 @@ class PressureControl:
                         mb_speed_enabled=self.mb_speed_enabled, mb_speed_factor=self.mb_speed_current, mb_speed_loop=mb_speed,
                         mb_twirl_enabled=self.mb_twirl_enabled, mb_twirl_factor=self.mb_twirl_current, mb_twirl_loop=mb_twirl)
 
+    def set_auto_mode(self, *, enabled=None, denial_arc=None):
+        with self.lock:
+            if enabled is not None:
+                self.auto_civet_mode = bool(enabled)
+            if denial_arc is not None:
+                self.auto_civet_denial_arc = bool(denial_arc)
+            return {'auto_civet_mode': self.auto_civet_mode, 'auto_civet_denial_arc': self.auto_civet_denial_arc}
+
+    def set_volume_preset(self, mode, *, reanchor=True, reanchor_kpa=None):
+        """Apply a named Civet biofeedback curve preset ('escalate', 'neutral', 'deescalate', 'denial').
+        When reanchor=True and a live reading is available, resets CivLOW to the current averaged
+        pressure (preserving the existing CivHIGH delta) so the new curve starts cleanly at 0% drive."""
+        key = str(mode or '').strip().lower().replace('-', '').replace(' ', '').replace('_', '')
+        aliases = {'escalate': 'escalate', 'neutral': 'neutral', 'flat': 'neutral',
+                   'deescalate': 'deescalate', 'calm': 'deescalate', 'denial': 'denial', 'tease': 'denial'}
+        canonical = aliases.get(key)
+        if canonical not in CIVET_VOLUME_PRESETS:
+            raise ValueError(f'Unknown Civet mode: {mode!r} (expected escalate, neutral, deescalate, or denial)')
+        spec = CIVET_VOLUME_PRESETS[canonical]
+        with self.lock:
+            new_settings = dict(self.settings)
+            new_settings['volume_mode'] = 'curve'
+            new_settings['vol_min'] = float(spec['vol_min'])
+            new_settings['vol_curve'] = validate_curve(json.loads(json.dumps(spec['vol_curve'])))
+            new_settings['prostate_vol_curve'] = validate_curve(json.loads(json.dumps(spec['prostate_vol_curve'])))
+            if reanchor:
+                anchor = reanchor_kpa
+                if anchor is None:
+                    if self.volume_loop.average is not None:
+                        anchor = self.volume_loop.average
+                    else:
+                        snap = self.sensor.snapshot()
+                        if snap.get('fresh') and snap.get('pressure_kpa') is not None:
+                            anchor = float(snap['pressure_kpa'])
+                if anchor is not None and math.isfinite(float(anchor)):
+                    delta = max(0.05, round(new_settings['vol_civ_high'] - new_settings['vol_civ_low'], 4))
+                    lo_val = round(float(anchor), 3)
+                    new_settings['vol_civ_low'] = lo_val
+                    new_settings['vol_civ_high'] = round(lo_val + delta, 4)
+            self.settings = self.validate(new_settings)
+            self.civet_mode = canonical
+            now = self.clock()
+            self._last_mode_switch_at = now
+            if self.enabled:
+                pos_pri = _is_positive_curve(self.settings['vol_curve'])
+                self.volume_loop.reset(now, reference=0.0 if pos_pri else 1.0)
+                self.volume_loop.value = CurveLoop.curve_value(loop_settings(self.settings, 'vol'), 0.0)
+                self.current = self.volume_loop.value
+            if self.prostate_vol_enabled:
+                pos_pro = _is_positive_curve(self.settings['prostate_vol_curve'])
+                self.prostate_vol_loop.reset(now, reference=0.0 if pos_pro else 1.0)
+                self.prostate_vol_loop.value = CurveLoop.curve_value(loop_settings(self.settings, 'prostate_vol'), 0.0)
+                self.prostate_vol_current = self.prostate_vol_loop.value
+        self.save()
+        return canonical
+
     def set_curve(self, key, curve):
         """Live curve edit from the editor ('stroke_curve', 'vol_curve' or 'glide_curve'); saved."""
         if key not in CURVE_KEYS: raise ValueError(key)
@@ -446,6 +694,8 @@ class PressureControl:
         with self.lock:
             self.stroke_advance()
             self.settings = dict(self.settings, **{key: curve})
+            if key in ('vol_curve', 'prostate_vol_curve'):
+                self.civet_mode = 'custom'
         self.save()
 
     def set_stroke_curve(self, curve):

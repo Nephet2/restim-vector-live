@@ -8,7 +8,7 @@ from tkinter import ttk, messagebox
 from .pressure_control import NUMBERS
 from .spatial_curves_math import evaluate
 
-PLOT, GRID, MUTED, LINE = '#121d2c', '#26374c', '#acbed2', '#7ddfcb'
+PLOT, GRID, MUTED, LINE, LINE_PROSTATE = '#121d2c', '#26374c', '#acbed2', '#7ddfcb', '#f8fafc'
 SHAPES = {'falling': [[0, 100], [100, 0]],
           'late fall': [[0, 100], [40, 95], [100, 0]],
           'early fall': [[0, 100], [30, 40], [100, 0]],
@@ -72,15 +72,35 @@ class CurveEditor:
     """Drawn response curve for one output (stroke or volume), with live markers."""
     # Labels (the Pawprints curves window, 2026-12-04, uses movement-score wording).
     AXIS_TEXT, LOW_NAME, DRIVE_NAME, UNIT, DIGITS = 'averaged pressure, kPa', 'CivLOW', 'Averaged', ' kPa', 2
-    def __init__(self, parent, control, window, key, prefix, title, noun):
+    def __init__(self, parent, control, window, key, prefix, title, noun,
+                 secondary_key=None, secondary_loop=None, secondary_label='Prostate', primary_label='Primary'):
         self.control, self.window, self.key, self.noun = control, window, key, noun
+        self.primary_key, self.secondary_key = key, secondary_key
+        self.primary_loop = LOOPS[prefix]
+        self.secondary_loop = secondary_loop
+        self.primary_label, self.secondary_label = primary_label, secondary_label
+        self.active_series = 'primary'
         self.low_key, self.high_key = f'{prefix}civ_low', f'{prefix}civ_high'
         self.min_key = f'{prefix}min' if prefix else 'stroke_min'
-        self.loop_name = LOOPS[prefix]
-        self.curve = json.loads(json.dumps(control.settings[key]))
+        self.loop_name = self.primary_loop
+        self.curves = {'primary': json.loads(json.dumps(control.settings[key]))}
+        if secondary_key:
+            self.curves['secondary'] = json.loads(json.dumps(control.settings[secondary_key]))
+        self.curve = self.curves['primary']
         self.drag = None
         head = ttk.Frame(parent); head.pack(fill='x')
         ttk.Label(head, text=title, font=('Segoe UI', 10, 'bold')).pack(side='left')
+        self._series_btns = {}
+        if secondary_key:
+            btn_box = ttk.Frame(head); btn_box.pack(side='left', padx=(12, 0))
+            for s_key, s_label, s_col in (('primary', primary_label, LINE), ('secondary', secondary_label, LINE_PROSTATE)):
+                b = tk.Button(btn_box, text=s_label, font=('Segoe UI', 9, 'bold'), padx=8, pady=1,
+                              relief='sunken' if s_key == 'primary' else 'raised',
+                              bg='#1e3448' if s_key == 'primary' else '#e2e8f0',
+                              fg=s_col if s_key == 'primary' else '#1e293b',
+                              command=lambda sk=s_key: self.select_series(sk))
+                b.pack(side='left', padx=(0, 4))
+                self._series_btns[s_key] = b
         self.interpolation = tk.StringVar(value=self.curve['interpolation'])
         menu = ttk.Combobox(head, textvariable=self.interpolation, values=('linear', 'smooth'),
                             state='readonly', width=8)
@@ -103,6 +123,26 @@ class CurveEditor:
         canvas.bind('<Button-3>', self.remove)
         canvas.bind('<Configure>', lambda e: self.draw())
 
+    def select_series(self, series):
+        if series not in self.curves: return
+        self.active_series = series
+        self.key = self.primary_key if series == 'primary' else self.secondary_key
+        self.curve = self.curves[series]
+        self.interpolation.set(self.curve['interpolation'])
+        for s_key, btn in self._series_btns.items():
+            active = (s_key == series)
+            col = LINE if s_key == 'primary' else LINE_PROSTATE
+            btn.configure(relief='sunken' if active else 'raised',
+                          bg='#1e3448' if active else '#e2e8f0',
+                          fg=col if active else '#1e293b')
+        self.draw()
+
+    def all_curves(self):
+        out = {self.primary_key: self.curves['primary']}
+        if self.secondary_key:
+            out[self.secondary_key] = self.curves['secondary']
+        return out
+
     def coords(self, x, y):
         w, h = max(200, self.canvas.winfo_width()), max(150, self.canvas.winfo_height())
         return 46 + x * (w - 62) / 100, 26 + (100 - y) * (h - 62) / 100
@@ -112,7 +152,10 @@ class CurveEditor:
         return (max(0, min(100, (event.x - 46) * 100 / (w - 62))),
                 max(0, min(100, 100 - (event.y - 26) * 100 / (h - 62))))
 
-    def floor(self):
+    def floor(self, series=None):
+        which = self.active_series if series is None else series
+        if which == 'secondary':
+            return 0.0
         return self.control.settings[self.min_key]
 
     def closest(self, event):
@@ -163,6 +206,7 @@ class CurveEditor:
 
     def change_shape(self, event=None):
         self.curve = dict(points=[p[:] for p in SHAPES[self.shape.get()]], interpolation=self.interpolation.get())
+        self.curves[self.active_series] = self.curve
         self.shape.set('Shape...')
         self.commit()
 
@@ -173,8 +217,14 @@ class CurveEditor:
     def draw(self, state=None):
         canvas = self.canvas
         if not canvas.winfo_exists() or self.drag is not None and state is not None: return
-        canvas.delete('all')
         settings = self.control.settings
+        if self.drag is None:
+            self.curves['primary'] = json.loads(json.dumps(settings[self.primary_key]))
+            if self.secondary_key:
+                self.curves['secondary'] = json.loads(json.dumps(settings[self.secondary_key]))
+            self.curve = self.curves[self.active_series]
+            self.interpolation.set(self.curve['interpolation'])
+        canvas.delete('all')
         left_x, top = self.coords(0, 100); right_x, bottom = self.coords(100, 0)
         state = state or self.control.snapshot()
         loop = state[self.loop_name]
@@ -192,33 +242,58 @@ class CurveEditor:
                            font=('Segoe UI', 8))
         canvas.create_text(left_x - 30, top - 14, text=f'{self.noun.lower()} %', anchor='w', fill=MUTED,
                            font=('Segoe UI', 8))
+        # Draw inactive reference curve first (if dual-curve graph), then active editable curve on top.
+        if self.secondary_key:
+            other = 'secondary' if self.active_series == 'primary' else 'primary'
+            o_floor = self.floor(other)
+            o_col = LINE if other == 'primary' else LINE_PROSTATE
+            o_curve = self.curves[other]
+            o_line = [v for i in range(201) for v in self.coords(i / 2, o_floor + (100 - o_floor) * evaluate(o_curve, i / 200))]
+            canvas.create_line(*o_line, fill=o_col, width=2, dash=(5, 3))
+            for ox, oy in o_curve['points']:
+                px, py = self.coords(ox, o_floor + (100 - o_floor) * oy / 100)
+                canvas.create_oval(px - 3, py - 3, px + 3, py + 3, fill=o_col, outline=PLOT, width=1)
         floor = self.floor()
+        active_col = LINE if self.active_series == 'primary' else LINE_PROSTATE
         line = [v for i in range(201) for v in self.coords(i / 2, floor + (100 - floor) * evaluate(self.curve, i / 200))]
-        canvas.create_line(*line, fill=LINE, width=2)
-        if floor > 0:
-            y = self.coords(0, floor)[1]
+        canvas.create_line(*line, fill=active_col, width=2.5)
+        if self.floor('primary') > 0:
+            y = self.coords(0, self.floor('primary'))[1]
             canvas.create_line(left_x, y, right_x, y, fill='#61778f', dash=(4, 3))
         for x, y in self.curve['points']:
             px, py = self.coords(x, floor + (100 - floor) * y / 100)
-            canvas.create_oval(px - 5, py - 5, px + 5, py + 5, fill=LINE, outline=PLOT, width=2)
-        if loop['average_kpa'] is not None:
-            drive = loop['drive']
-            x, y = self.coords(drive * 100, loop['curve_target'] * 100)
-            canvas.create_oval(x - 8, y - 8, x + 8, y + 8, outline='white', width=2)       # curve now
-            x, y = self.coords(drive * 100, loop['value'] * 100)
-            canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill='#ef97b9', outline='white')  # being sent
+            canvas.create_oval(px - 5, py - 5, px + 5, py + 5, fill=active_col, outline=PLOT, width=2)
+        sec_loop = state.get(self.secondary_loop) if self.secondary_loop else None
+        if sec_loop and sec_loop.get('average_kpa') is not None:
+            sd = sec_loop['drive']
+            sx, sy = self.coords(sd * 100, sec_loop['curve_target'] * 100)
+            canvas.create_oval(sx - 7, sy - 7, sx + 7, sy + 7, outline='#fbbf24', width=2)
+            sx, sy = self.coords(sd * 100, sec_loop['value'] * 100)
+            canvas.create_oval(sx - 4, sy - 4, sx + 4, sy + 4, fill='#fbbf24', outline='white')
+        if loop['average_kpa'] is not None or (sec_loop and sec_loop.get('average_kpa') is not None):
+            show_loop = loop if loop['average_kpa'] is not None else sec_loop
+            if loop['average_kpa'] is not None:
+                drive = loop['drive']
+                x, y = self.coords(drive * 100, loop['curve_target'] * 100)
+                canvas.create_oval(x - 8, y - 8, x + 8, y + 8, outline='white', width=2)       # curve now
+                x, y = self.coords(drive * 100, loop['value'] * 100)
+                canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill='#ef97b9', outline='white')  # being sent
             phase = 'steady'
-            if loop['decaying']:
-                left_s = loop['hold_left'] or 0
+            if show_loop['decaying']:
+                left_s = show_loop['hold_left'] or 0
                 phase = f'holding {left_s:.1f} s' if left_s > 0 else 'recovering'
             d = self.DIGITS
-            base = f"{self.LOW_NAME} {lo:.{d}f} (tracking)  |  " if loop.get('tracking') else ''
-            self.readout.configure(text=f"{base}{self.DRIVE_NAME} {loop['average_kpa']:.{d}f}{self.UNIT}  |  "
-                                        f"Curve {loop['curve_target']*100:.0f}%"
-                                        f"  |  {self.noun} {loop['value']*100:.0f}%  |  {phase}")
+            base = f"{self.LOW_NAME} {lo:.{d}f} (tracking)  |  " if show_loop.get('tracking') else ''
+            extra = ''
+            if sec_loop and sec_loop.get('average_kpa') is not None:
+                extra = f"  |  {self.secondary_label} {sec_loop['value']*100:.0f}%"
+            pri_txt = f"{self.noun} {loop['value']*100:.0f}%" if loop['average_kpa'] is not None else f"{self.noun} off"
+            self.readout.configure(text=f"{base}{self.DRIVE_NAME} {show_loop['average_kpa']:.{d}f}{self.UNIT}  |  "
+                                        f"Curve {show_loop['curve_target']*100:.0f}%"
+                                        f"  |  {pri_txt}{extra}  |  {phase}")
         else:
             self.readout.configure(text=f'White ring: curve at {self.AXIS_TEXT.split(",")[0]}. Pink dot: {self.noun.lower()} '
-                                        'being sent (shown while this curve mode is enabled).')
+                                        'being sent (amber dot: Prostate when enabled).')
 
 
 def show(control, parent, stop_output):
@@ -248,9 +323,12 @@ def show(control, parent, stop_output):
             if not DELTA_RANGE[0] <= delta <= DELTA_RANGE[1]:
                 raise ValueError(f'CivHIGH must be {DELTA_RANGE[0]:g} to {DELTA_RANGE[1]:g} kPa above CivLOW')
             values[high] = round(float(values[low]) + delta, 4)
+        curve_map = {}
+        for editor in editors.values():
+            curve_map.update(editor.all_curves())
         return control.validate({**values,
                                  'stroke_mode': stroke_mode, 'volume_mode': volume_mode,
-                                 **{key: editor.curve for key, editor in editors.items()}})
+                                 **curve_map})
 
     def live_apply():
         """Apply the numeric fields without changing modes or what is enabled (−/+ and Enter)."""
@@ -364,7 +442,9 @@ def show(control, parent, stop_output):
     # --- Restim volume tab ---
     left, right = tab('Restim volume')
     enabled = tk.BooleanVar(value=control.enabled)
-    ttk.Checkbutton(left, text='Enable Restim volume control', variable=enabled).pack(anchor='w', pady=(0, 4))
+    ttk.Checkbutton(left, text='Enable Restim volume control (Primary)', variable=enabled).pack(anchor='w', pady=(0, 2))
+    prostate_vol = tk.BooleanVar(value=control.prostate_vol_enabled)
+    ttk.Checkbutton(left, text='Enable Prostate volume curve (independent)', variable=prostate_vol).pack(anchor='w', pady=(0, 4))
     volume_mode = tk.StringVar(value=control.settings['volume_mode'])
     for value, label in MODE_LABELS.items():
         ttk.Radiobutton(left, text=label, value=value, variable=volume_mode).pack(anchor='w')
@@ -377,7 +457,46 @@ def show(control, parent, stop_output):
                   ('vol_average', 'Pressure averaging seconds'), ('vol_hold', 'Hold before recovery seconds'),
                   ('vol_recovery', 'Recovery seconds'), ('vol_deadband', 'Dead band % of CivLOW–HIGH'),
                   ('vol_min', 'Minimum volume %')])
-    editors['vol_curve'] = CurveEditor(right, control, window, 'vol_curve', 'vol_', 'Volume response curve', 'Volume')
+    editors['vol_curve'] = CurveEditor(right, control, window, 'vol_curve', 'vol_', 'Volume response curve', 'Primary',
+                                       secondary_key='prostate_vol_curve', secondary_loop='prostate_vol_loop',
+                                       secondary_label='Prostate', primary_label='Primary')
+    preset_row = ttk.Frame(right); preset_row.pack(fill='x', pady=(6, 2))
+    ttk.Label(preset_row, text='Biofeedback presets:', foreground='#555').pack(side='left', padx=(0, 6))
+    def _apply_civet_preset(mode_key):
+        try:
+            chosen = control.set_volume_preset(mode_key)
+            ed = editors['vol_curve']
+            ed.curves['primary'] = json.loads(json.dumps(control.settings['vol_curve']))
+            ed.curves['secondary'] = json.loads(json.dumps(control.settings['prostate_vol_curve']))
+            ed.curve = ed.curves[ed.active_series]
+            ed.interpolation.set(ed.curve['interpolation'])
+            if 'vol_min' in entries:
+                entries['vol_min'].set(f"{control.settings['vol_min']:g}")
+            if 'vol_civ_low' in entries:
+                entries['vol_civ_low'].set(f"{control.settings['vol_civ_low']:g}")
+            volume_mode.set('curve')
+            ed.draw()
+            note.set(f'Civet preset: {chosen} (CivLOW={control.settings["vol_civ_low"]:.2f})')
+        except Exception as exc:
+            note.set(f'Preset error: {exc}')
+    preset_btns = {}
+    for m_key, m_lbl in (('escalate', 'Escalate (90→100)'), ('neutral', 'Neutral (90)'),
+                         ('deescalate', 'De-escalate (90→80)'), ('denial', 'Denial (Pri↓ / Pro↑)')):
+        b = tk.Button(preset_row, text=m_lbl, font=('Segoe UI', 9, 'bold'), padx=8, pady=2,
+                      relief='raised', bg='#e2e8f0', fg='#1e293b',
+                      command=lambda k=m_key: _apply_civet_preset(k))
+        b.pack(side='left', padx=(0, 4))
+        preset_btns[m_key] = b
+    auto_row = ttk.Frame(right); auto_row.pack(fill='x', pady=(2, 4))
+    auto_mode_var = tk.BooleanVar(value=control.auto_civet_mode)
+    denial_arc_var = tk.BooleanVar(value=control.auto_civet_denial_arc)
+    auto_status_var = tk.StringVar(value='')
+    def _sync_auto_civet():
+        control.set_auto_mode(enabled=auto_mode_var.get(), denial_arc=denial_arc_var.get())
+        note.set(f"Auto Civet {'ON' if auto_mode_var.get() else 'OFF'} · {'Denial arc' if denial_arc_var.get() else 'Escalate arc'}")
+    ttk.Checkbutton(auto_row, text='Auto Civet Mode (20 s trend)', variable=auto_mode_var, command=_sync_auto_civet).pack(side='left', padx=(0, 12))
+    ttk.Checkbutton(auto_row, text='Denial Arc (else hold Escalate)', variable=denial_arc_var, command=_sync_auto_civet).pack(side='left', padx=(0, 10))
+    ttk.Label(auto_row, textvariable=auto_status_var, foreground='#0f766e').pack(side='left')
     ttk.Label(right, text='Scales Restim volume at the final send (no cloud delay); cuts ramp over one audio block. '
               'Applied after Gwendolyn\'s level band, so Civet always has the last word.', wraplength=620,
               foreground='#444').pack(anchor='w', pady=(6, 0))
@@ -452,7 +571,8 @@ def show(control, parent, stop_output):
         try:
             values = current_values(stroke_mode.get(), volume_mode.get())
             if control.enabled and not enabled.get(): stop_output()
-            control.configure(values, enabled.get(), stroke.get(), glide.get(), mb_speed.get(), mb_twirl.get())
+            control.configure(values, enabled.get(), stroke.get(), glide.get(), mb_speed.get(), mb_twirl.get(),
+                              prostate_vol_enabled=prostate_vol.get())
             control.save()
             note.set('Applied')
         except Exception as exc:
@@ -471,6 +591,7 @@ def show(control, parent, stop_output):
         if not window.winfo_exists(): return
         control.stroke_advance()
         if control.enabled: control.target()   # keeps the volume loop live while Restim is idle
+        if control.prostate_vol_enabled: control.prostate_factor()
         if control.glide_enabled: control.glide_factor()   # and the VacuGlide loop while it is idle
         if control.mb_speed_enabled: control.mb_speed_factor()
         if control.mb_twirl_enabled: control.mb_twirl_factor()
@@ -478,8 +599,10 @@ def show(control, parent, stop_output):
         pressure = '—' if sensor['pressure_kpa'] is None else f"{sensor['pressure_kpa']:.2f} kPa"
         settings = state['settings']
         factor = state['volume_loop']['value'] if settings['volume_mode'] == 'curve' else state['volume_factor']
-        volume = (f"Restim volume {factor*100:.0f}% ({mode_name(settings['volume_mode'])})"
-                  if state['enabled'] else 'Volume control off')
+        volume = (f"Primary volume {factor*100:.0f}% ({mode_name(settings['volume_mode'])})"
+                  if state['enabled'] else 'Primary volume off')
+        if state.get('prostate_vol_enabled'):
+            volume += f" · Prostate volume {state['prostate_vol_factor']*100:.0f}%"
         stroke_text = (f"Handy stroke length {state['stroke_factor']*100:.0f}% ({mode_name(settings['stroke_mode'])})"
                        if state['stroke_enabled'] else 'Stroke control off')
         glide_text = (f"VacuGlide speed {state['glide_factor']*100:.0f}% (Response curve)"
@@ -494,6 +617,33 @@ def show(control, parent, stop_output):
         status.configure(text=f"{sensor['status']} · {pressure} · A/B {ab}\n{volume} · {stroke_text} · {glide_text}{mb_text}\n{state['fault']}")
         for editor in editors.values():
             if editor.drag is None: editor.draw(state)
+        active_cm = str(state.get('civet_mode') or 'custom')
+        for m_key, btn in preset_btns.items():
+            is_act = (m_key == active_cm)
+            btn.configure(relief='sunken' if is_act else 'raised',
+                          bg='#0f4c5c' if is_act else '#e2e8f0',
+                          fg='#7ddfcb' if is_act else '#1e293b')
+        if state.get('auto_civet_mode'):
+            tr = state.get('trend_20s') or 'stable'
+            a20 = state.get('avg_20s')
+            a20_txt = f' · 20s avg {a20:.2f} kPa' if a20 is not None else ''
+            auto_status_var.set(f'Active: {active_cm.upper()} · trend: {tr}{a20_txt}')
+        else:
+            auto_status_var.set(f'Active: {active_cm.upper()}' if active_cm != 'custom' else '')
+        if auto_mode_var.get() != bool(state.get('auto_civet_mode', False)):
+            auto_mode_var.set(bool(state.get('auto_civet_mode', False)))
+        if denial_arc_var.get() != bool(state.get('auto_civet_denial_arc', True)):
+            denial_arc_var.set(bool(state.get('auto_civet_denial_arc', True)))
+        focused = window.focus_get()
+        if not isinstance(focused, (ttk.Entry, tk.Entry)):
+            if 'vol_civ_low' in entries:
+                cur_lo = f"{settings['vol_civ_low']:g}"
+                if entries['vol_civ_low'].get() != cur_lo:
+                    entries['vol_civ_low'].set(cur_lo)
+            if 'vol_min' in entries:
+                cur_min = f"{settings['vol_min']:g}"
+                if entries['vol_min'].get() != cur_min:
+                    entries['vol_min'].set(cur_min)
         if bunny is not None:
             for ax, (rc, lv, hv, rt) in mb_mirrors.items():
                 lo_i, hi_i = bunny.range_bounds(ax)

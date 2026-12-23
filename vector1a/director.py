@@ -149,11 +149,11 @@ class RemoteGuard:
             return 401, "Wrong PIN"
 
     def authorize(self, *, address: str, method: str, path: str, pin: str | None,
-                  remote_client: bool = False, now: float | None = None) -> tuple[int, str] | None:
+                  remote_client: bool = False, observer: bool = False, now: float | None = None) -> tuple[int, str] | None:
         """None means go ahead; otherwise (status, error)."""
         now = time.monotonic() if now is None else float(now)
         if is_loopback_address(address):
-            if path.startswith("/v1/") and not remote_client:
+            if path.startswith("/v1/") and not remote_client and not observer:
                 self.note_local_activity(now)
             return None
         if not self.lan_enabled:
@@ -196,11 +196,11 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                         "connect-src 'self'; img-src data:; manifest-src 'self'")
+                         "connect-src 'self'; img-src data:; manifest-src 'self'; frame-src 'self'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -240,7 +240,8 @@ class _Handler(BaseHTTPRequestHandler):
         refused = guard.authorize(
             address=self.client_address[0], method=method, path=path,
             pin=self.headers.get(REMOTE_HEADER),
-            remote_client=bool(self.headers.get(REMOTE_CLIENT_HEADER)))
+            remote_client=bool(self.headers.get(REMOTE_CLIENT_HEADER)),
+            observer=bool(self.headers.get("X-Vector-Observer")))
         if refused is None and local and path.startswith("/v1/remote/") and not self.headers.get(REMOTE_HEADER) \
                 and origin:
             # A browser page on this PC still needs the PIN for the remote endpoints.
@@ -309,6 +310,30 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path in ("/hud", "/hud/"):
+            if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
+                self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
+                return
+            from .vr_hud import HUD_PAGE_HTML
+            self._send_page(HUD_PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if path == "/hud/state":
+            if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
+                self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
+                return
+            from .vr_hud import format_hud_state
+            _st, vs = self.server.bridge.submit("GET", "/v1/state", {})  # type: ignore[attr-defined]
+            self._send(200, format_hud_state(vs if isinstance(vs, dict) else {}))
+            return
+        if path == "/hud/signal-quality":
+            if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
+                self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
+                return
+            qs = self.path.split("?", 1)[1] if "?" in self.path else ""
+            sub_path = "/v1/signal-quality" + (f"?{qs}" if qs else "")
+            status, payload = self.server.bridge.submit("GET", sub_path, {})  # type: ignore[attr-defined]
+            self._send(status, payload)
+            return
         if path in REMOTE_PAGE_PATHS:
             guard: RemoteGuard = self.server.guard  # type: ignore[attr-defined]
             if not is_loopback_address(self.client_address[0]) and not guard.lan_enabled:
@@ -319,18 +344,43 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._serve_remote_page(path)
             return
-        if path not in ("/v1/state", "/v1/capabilities", "/v1/controller", "/v1/vacuglide", "/v1/remote/state"):
+        if path not in ("/v1/state", "/v1/capabilities", "/v1/controller", "/v1/vacuglide", "/v1/remote/state", "/v1/signal-quality"):
             self._send(404, {"ok": False, "error": "not found"})
             return
         if not self._authorized("GET", path):
             return
-        status, payload = self.server.bridge.submit("GET", path, {})  # type: ignore[attr-defined]
+        submit_path = self.path if path == "/v1/signal-quality" else path
+        status, payload = self.server.bridge.submit("GET", submit_path, {})  # type: ignore[attr-defined]
         if path == "/v1/remote/state" and isinstance(payload, dict):
             payload = {**payload, "remote": self.server.guard.status()}  # type: ignore[attr-defined]
         self._send(status, payload)
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path in ("/hud/mfp", "/hud/gwen", "/hud/vector"):
+            if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
+                self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
+                return
+            try:
+                body = self._body()
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                self._send(400, {"ok": False, "error": f"invalid json: {exc}"})
+                return
+            from .vr_hud import gwen_action, mfp_connect
+            if path == "/hud/mfp":
+                self._send(200, mfp_connect(str(body.get("target") or "")))
+                return
+            if path == "/hud/gwen":
+                self._send(200, gwen_action(body))
+                return
+            target = str(body.get("path") or "")
+            if not target.startswith("/v1/"):
+                self._send(400, {"ok": False, "error": "invalid vector path"})
+                return
+            inner = body.get("body") if isinstance(body.get("body"), dict) else {}
+            status, payload = self.server.bridge.submit("POST", target, inner)  # type: ignore[attr-defined]
+            self._send(status, payload)
+            return
         if path not in (
                 "/v1/vacuglide", "/v1/preset", "/v1/rolling-variety", "/v1/neutral", "/v1/stop", "/v1/resume",
                 "/v1/semantic/texture", "/v1/semantic/primary-spatial",
@@ -346,7 +396,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "/v1/generated-motion/resume", "/v1/generated-motion/authored",
                 "/v1/event/trigger", "/v1/event/cancel",
                 "/v1/modifier/target", "/v1/modifier/stroke-range", "/v1/modifier/tempo", "/v1/modifier/restore",
-                "/v1/remote/levels"):
+                "/v1/remote/levels", "/v1/pressure/config", "/v1/pressure/connect", "/v1/semantic/civet-mode"):
             self._send(404, {"ok": False, "error": "not found"})
             return
         if not self._authorized("POST", path):
