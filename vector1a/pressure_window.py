@@ -587,6 +587,23 @@ def show(control, parent, stop_output):
     def mode_name(mode):
         return MODE_LABELS[mode].split(' (')[0]
 
+    # Restore last active tab and remember tab switches across sessions
+    try:
+        saved_tab = int(getattr(control, 'last_tab', 0))
+        if 0 <= saved_tab < tabs.index('end'):
+            tabs.select(saved_tab)
+    except Exception:
+        pass
+
+    def _on_tab_changed(_e=None):
+        try:
+            control.last_tab = int(tabs.index(tabs.select()))
+            control.save()
+        except Exception:
+            pass
+
+    tabs.bind('<<NotebookTabChanged>>', _on_tab_changed)
+
     def refresh():
         if not window.winfo_exists(): return
         control.stroke_advance()

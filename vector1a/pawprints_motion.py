@@ -47,6 +47,43 @@ def level_of(score, thresholds=DEFAULT_THRESHOLDS):
     return LEVELS[-1]
 
 
+def _unit(v):
+    mag = math.sqrt(sum(float(a) ** 2 for a in v))
+    if mag < 1e-6:
+        return None
+    return (float(v[0]) / mag, float(v[1]) / mag, float(v[2]) / mag)
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def vector_tilt_deg(x, y, z):
+    """Single-axis pitch angle (-180..180 deg) in the X-Z plane (immune to Y roll)."""
+    return math.degrees(math.atan2(float(x), float(z)))
+
+
+def angle_between_deg(v1, v2):
+    """3D angular change (0..180 deg) between two gravity vectors."""
+    u1, u2 = _unit(v1), _unit(v2)
+    if u1 is None or u2 is None:
+        return 0.0
+    return math.degrees(math.acos(max(-1.0, min(1.0, _dot(u1, u2)))))
+
+
+def planar_hinge_angle_deg(vec, u_axis, v_axis):
+    """Exact signed single-axis rotation (-180..180 deg) in the orthogonal (u_axis, v_axis) hinge plane.
+
+    100% immune to side-to-side roll perpendicular to the hinge plane:
+    - vec aligned with u_axis -> 0.0 deg
+    - vec rotated 90 deg toward v_axis -> +90.0 deg
+    """
+    g = _unit(vec)
+    if g is None or u_axis is None or v_axis is None:
+        return 0.0
+    return math.degrees(math.atan2(_dot(g, v_axis), _dot(g, u_axis)))
+
+
 class MotionTracker:
     def __init__(self, thresholds=DEFAULT_THRESHOLDS):
         self.thresholds = validate_thresholds(thresholds)
@@ -62,6 +99,52 @@ class MotionTracker:
         self.pending_since = None
         self.score = None
         self.samples_seen = 0
+        self.last_vector = None
+        self.zero_vector = None
+        self.u_axis = None       # unit gravity vector at 0 deg (Zero Angle)
+        self.v_axis = None       # orthogonal unit vector in the +Up hinge direction
+        self.zero_tilt_deg = None
+        self.up_sign = 1.0       # +1 normal, -1 inverted
+        self.inclination_deg = None
+        self.inclination_delta_deg = None
+
+    def zero_inclination(self):
+        if self.last_vector is not None:
+            self.zero_vector = self.last_vector
+            self.u_axis = _unit(self.last_vector)
+            # Re-orthogonalize existing v_axis against the new u_axis if calibrated
+            if self.v_axis is not None and self.u_axis is not None:
+                d = _dot(self.v_axis, self.u_axis)
+                orth = (self.v_axis[0] - d * self.u_axis[0],
+                        self.v_axis[1] - d * self.u_axis[1],
+                        self.v_axis[2] - d * self.u_axis[2])
+                self.v_axis = _unit(orth)
+            self.zero_tilt_deg = vector_tilt_deg(*self.last_vector)
+            self.inclination_delta_deg = 0.0
+            return True
+        return False
+
+    def set_up_sign(self, sign):
+        self.up_sign = -1.0 if float(sign) < 0 else 1.0
+
+    def calibrate_up_direction(self):
+        """Call while rotated in your 'Up' direction from Zero: locks the exact single-axis hinge plane."""
+        if self.last_vector is None or self.u_axis is None:
+            return False
+        g1 = _unit(self.last_vector)
+        if g1 is None:
+            return False
+        d = _dot(g1, self.u_axis)
+        orth = (g1[0] - d * self.u_axis[0],
+                g1[1] - d * self.u_axis[1],
+                g1[2] - d * self.u_axis[2])
+        v = _unit(orth)
+        if v is None or angle_between_deg(g1, self.u_axis) < 3.0:
+            return False
+        self.v_axis = v
+        self.up_sign = 1.0
+        self.inclination_delta_deg = planar_hinge_angle_deg(self.last_vector, self.u_axis, self.v_axis)
+        return True
 
     def update(self, history):
         """history: (time, reading) pairs, oldest first; only readings newer than the last are used."""
@@ -76,6 +159,20 @@ class MotionTracker:
             vector = (r['x'], r['y'], r['z'])
             change = 0.0 if self.previous is None else math.dist(vector, self.previous)
             self.previous, self.last_t = vector, t
+            self.last_vector = vector
+            tilt = vector_tilt_deg(*vector)
+            if self.zero_vector is None:
+                self.zero_vector = vector
+                self.u_axis = _unit(vector)
+                self.zero_tilt_deg = tilt
+            self.inclination_deg = tilt
+            if self.u_axis is not None and self.v_axis is not None:
+                # Exact single-axis hinge angle (immune to side-to-side roll!)
+                self.inclination_delta_deg = planar_hinge_angle_deg(vector, self.u_axis, self.v_axis) * self.up_sign
+            else:
+                # Before Set Up Direction is clicked: wrap single-axis X-Z pitch difference to (-180..180)
+                raw_diff = (tilt - (self.zero_tilt_deg if self.zero_tilt_deg is not None else tilt) + 180.0) % 360.0 - 180.0
+                self.inclination_delta_deg = raw_diff * self.up_sign
             self.window.append((r['accel'], change))
             self.samples_seen += 1
             if len(self.window) < MIN_READINGS:
@@ -94,12 +191,16 @@ class MotionTracker:
                 self.state, self.since, self.pending = wanted, t, None
 
     def snapshot(self):
+        inc = None if self.inclination_deg is None else round(self.inclination_deg, 1)
+        inc_d = None if self.inclination_delta_deg is None else round(self.inclination_delta_deg, 1)
         if self.state is None:
-            return {'state': None, 'score': self.score, 'state_seconds': 0.0, 'still_seconds': 0.0}
+            return {'state': None, 'score': self.score, 'state_seconds': 0.0, 'still_seconds': 0.0,
+                    'inclination_deg': inc, 'inclination_delta_deg': inc_d}
         seconds = max(0.0, self.last_t - self.since)
         return {'state': self.state, 'score': None if self.score is None else round(self.score, 1),
                 'state_seconds': round(seconds, 1),
-                'still_seconds': round(seconds, 1) if self.state == 'still' else 0.0}
+                'still_seconds': round(seconds, 1) if self.state == 'still' else 0.0,
+                'inclination_deg': inc, 'inclination_delta_deg': inc_d}
 
 
 class PawprintsControl:
@@ -127,6 +228,18 @@ class PawprintsControl:
         with self.lock:
             self.thresholds = self.tracker.thresholds = values
         return values
+
+    def zero_inclination(self):
+        with self.lock:
+            return self.tracker.zero_inclination()
+
+    def set_up_sign(self, sign):
+        with self.lock:
+            self.tracker.set_up_sign(sign)
+
+    def calibrate_up_direction(self):
+        with self.lock:
+            return self.tracker.calibrate_up_direction()
 
     def snapshot(self):
         sensor = self.sensor.snapshot()

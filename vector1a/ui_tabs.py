@@ -464,7 +464,8 @@ def build_session_tab(app, body: ttk.Frame) -> None:
     ttk.Button(periph, text="Pressure Sensor (Civet)…", command=lambda: app.pressure_control.show(app.root, app.stop)).pack(
         side="left", padx=(0, 8)
     )
-    ttk.Button(periph, text="Motion Sensor (Pawprints)…", command=lambda: app.pawprints.show(app.root)).pack(side="left")
+    ttk.Button(periph, text="Pawprints Curves…", command=lambda: app.motion_control.show(app.root, app.stop)).pack(side="left", padx=(0, 6))
+    ttk.Button(periph, text="ReStim IMU Curves…", command=lambda: app.restim_sensors.imu_control.show(app.root, app.stop)).pack(side="left")
 
 
 def build_live_feel_tab(app, body: ttk.Frame) -> None:

@@ -31,6 +31,8 @@ from .output_ranges import match_volume_response
 from .pressure_control import PressureControl
 from .pawprints_motion import PawprintsControl
 from .motion_control import CombinedControl, MotionControl, PawprintsDrive
+from .restim_sensors import RestimSensorsHub
+from .movement_conductor import MovementConductor
 from .custom_spatial import CurveEditor, make_preset, validate_curves, evaluate_curves, validate_profile, validated_profiles
 from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED, EventEngine, EventError, load_director_event_policy
@@ -778,7 +780,17 @@ class VectorApp:
         # 2026-12-04: Pawprints movement curves; outputs get Civet x Pawprints (factors multiply).
         self.motion_control = MotionControl(PawprintsDrive(self.pawprints))
         self.pawprints.open_curves = lambda: self.motion_control.show(self.root, self.stop)
-        self.output_control = CombinedControl(self.pressure_control, self.motion_control)
+        self.restim_sensors = RestimSensorsHub()
+        self.restim_sensors.connect_all()
+        self.movement_conductor = MovementConductor(self.motion_control, self.pressure_control, self.restim_sensors)
+        self.motion_control.conductor = self.movement_conductor
+        self.restim_sensors.imu_control.conductor = self.movement_conductor
+        self.output_control = CombinedControl(
+            self.pressure_control,
+            self.motion_control,
+            self.restim_sensors.imu_control,
+            self.restim_sensors.as5311_control,
+        )
         self._pressure_fault_seen = False
         self.restim.pressure_control = self.output_control
         self.prostate_restim.pressure_control = self.output_control
@@ -2493,6 +2505,8 @@ class VectorApp:
             "pressure_control": self.pressure_control.snapshot(),
             "pawprints": self.pawprints.snapshot() if hasattr(self, "pawprints") else None,
             "motion_control": self.motion_control.snapshot() if hasattr(self, "motion_control") else None,
+            "restim_sensors": self.restim_sensors.snapshot() if hasattr(self, "restim_sensors") else None,
+            "movement_conductor": self.movement_conductor.tick() if hasattr(self, "movement_conductor") else None,
             "vacuglide": self.vacuglide_control.director_state(),
             "running": control["engine_state"] == "Running" and control["output_enabled"],
             "engine_state": control["engine_state"],
@@ -2961,6 +2975,47 @@ class VectorApp:
                             "ok": True,
                             "civet_mode": chosen,
                             "pressure_control": self.pressure_control.snapshot(),
+                        }
+                    except Exception as exc:
+                        request.status, request.response = 400, {"ok": False, "error": str(exc)}
+                elif request.method == "POST" and request.path == "/v1/semantic/pawprints-mode":
+                    try:
+                        body = request.body or {}
+                        mode = str(body.get("mode") or body.get("motion_mode") or "").strip()
+                        if not mode:
+                            raise ValueError("Missing 'mode' (reward_motion, punish_motion, or neutral)")
+                        res = self.motion_control.set_motion_mode(mode)
+                        if body.get("enable") is True and not self.motion_control.enabled:
+                            self.motion_control.configure(
+                                self.motion_control.settings,
+                                True,
+                                self.motion_control.stroke_enabled,
+                                self.motion_control.glide_enabled,
+                            )
+                            self.motion_control.save()
+                        request.status, request.response = 200, {
+                            "ok": True,
+                            **res,
+                            "motion_control": self.motion_control.snapshot(),
+                        }
+                    except Exception as exc:
+                        request.status, request.response = 400, {"ok": False, "error": str(exc)}
+                elif request.method == "POST" and request.path == "/v1/pawprints/connect":
+                    try:
+                        self.pawprints.sensor.connect()
+                        request.status, request.response = 200, {"ok": True, "pawprints": self.pawprints.snapshot()}
+                    except Exception as exc:
+                        request.status, request.response = 500, {"ok": False, "error": str(exc)}
+                elif request.method == "POST" and request.path == "/v1/pawprints/arm":
+                    try:
+                        mc = self.motion_control
+                        mc.configure(mc.settings, True, mc.stroke_enabled, mc.glide_enabled)
+                        mc.save()
+                        request.status, request.response = 200, {
+                            "ok": True,
+                            "drive_mode": mc.settings.get("drive_mode", "movement"),
+                            "motion_mode": getattr(mc, "motion_mode", "neutral"),
+                            "motion_control": mc.snapshot(),
                         }
                     except Exception as exc:
                         request.status, request.response = 400, {"ok": False, "error": str(exc)}
@@ -4628,6 +4683,8 @@ class VectorApp:
         })
         self._status_updates.put((self.top_spatial_gain_display, result.gain_displays[0]))
         self._status_updates.put((self.bottom_spatial_gain_display, result.gain_displays[1]))
+        if hasattr(self, "movement_conductor"):
+            self.movement_conductor.ingest_l0(sample.output_l0)
         self.restim_sender.submit(
             lambda args=result.primary_args, overrides=result.primary_overrides:
                 self.restim.send_primary(*args, overrides=overrides))
@@ -5586,6 +5643,8 @@ class VectorApp:
         self.motorbunny.close(stop=True)
         self.pressure_control.close()
         self.pawprints.close()
+        if hasattr(self, "restim_sensors"):
+            self.restim_sensors.close()
         self.listener.stop()
         self.restim_sender.close()
         self.prostate_sender.close()

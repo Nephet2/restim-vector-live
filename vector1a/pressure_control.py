@@ -80,9 +80,9 @@ CIVET_VOLUME_PRESETS = {
     'denial': {
         'label': 'Denial',
         'vol_min': 0.0,
-        'vol_curve': {'points': [[0, 100], [100, 40]], 'interpolation': 'smooth'},
-        'prostate_vol_curve': {'points': [[0, 75], [50, 92], [100, 98]], 'interpolation': 'smooth'},
-        'narration_cue': 'Civet is in Denial mode: clenching pulls primary away (100% down to 40%) while driving prostate up (75% to 98%), triggering teasing, ineffectual clenches.',
+        'vol_curve': {'points': [[0, 80], [100, 40]], 'interpolation': 'smooth'},
+        'prostate_vol_curve': {'points': [[0, 80], [50, 92], [100, 98]], 'interpolation': 'smooth'},
+        'narration_cue': 'Civet is in Denial mode: clenching pulls primary away (80% down to 40%) while driving prostate up (80% to 98%), triggering teasing, ineffectual clenches without any jump from De-escalate.',
     },
 }
 REVISION_STEP = .02     # replan the Handy only when the plan is off by >= 2% of stroke
@@ -148,6 +148,7 @@ class PressureControl:
         # Adaptive Civet Auto-Mode (20 s pressure trend state machine).
         self.auto_civet_mode = False
         self.auto_civet_denial_arc = True
+        self.last_tab = 0
         self._trend_samples = deque()  # (monotonic_t, pressure_kpa)
         self._last_mode_switch_at = -1e9
         self._last_auto_transition = None  # dict(from, to, reason, at)
@@ -168,7 +169,15 @@ class PressureControl:
         self._revision_id = 0
         self._revision_time = -1e9
         try:
-            if self.path.exists(): self.settings = self.validate(json.loads(self.path.read_text()))
+            if self.path.exists():
+                raw = json.loads(self.path.read_text())
+                self.settings = self.validate(raw)
+                if 'auto_civet_mode' in raw:
+                    self.auto_civet_mode = bool(raw['auto_civet_mode'])
+                if 'auto_civet_denial_arc' in raw:
+                    self.auto_civet_denial_arc = bool(raw['auto_civet_denial_arc'])
+                if 'last_tab' in raw:
+                    self.last_tab = int(raw['last_tab'])
         except (ValueError, OSError, TypeError):
             pass
 
@@ -324,11 +333,11 @@ class PressureControl:
                 self._apply_auto_switch('escalate', 'non-denial arc', now, pressure)
             return
 
-        # Fast-path: averaged pressure reaching CivHIGH in Neutral/De-escalate -> Denial
+        # Fast-path: averaged value reaching CivHIGH/Peak High in Escalate/Neutral/De-escalate -> Denial
         avg_now = (pressure if self.settings['vol_average'] <= 0 or self.volume_loop.average is None
                    else self.volume_loop.average)
-        if cur in ('neutral', 'deescalate') and avg_now >= self.settings['vol_civ_high'] and dwell >= 5.0:
-            self._apply_auto_switch('denial', 'pressure reached CivHIGH', now, avg_now)
+        if cur in ('escalate', 'neutral', 'deescalate') and avg_now >= self.settings['vol_civ_high'] and dwell >= 5.0:
+            self._apply_auto_switch('denial', 'reached Peak High', now, avg_now)
             return
 
         # Trend-based transitions (20 s dwell guard to prevent chatter)
@@ -637,7 +646,12 @@ class PressureControl:
                 self.auto_civet_mode = bool(enabled)
             if denial_arc is not None:
                 self.auto_civet_denial_arc = bool(denial_arc)
-            return {'auto_civet_mode': self.auto_civet_mode, 'auto_civet_denial_arc': self.auto_civet_denial_arc}
+            res = {'auto_civet_mode': self.auto_civet_mode, 'auto_civet_denial_arc': self.auto_civet_denial_arc}
+        try:
+            self.save()
+        except OSError:
+            pass
+        return res
 
     def set_volume_preset(self, mode, *, reanchor=True, reanchor_kpa=None):
         """Apply a named Civet biofeedback curve preset ('escalate', 'neutral', 'deescalate', 'denial').
@@ -703,7 +717,10 @@ class PressureControl:
 
     def save(self):
         with self.lock:
-            data = json.dumps(self.settings, indent=2)
+            payload = dict(self.settings, auto_civet_mode=self.auto_civet_mode,
+                           auto_civet_denial_arc=self.auto_civet_denial_arc,
+                           last_tab=int(getattr(self, 'last_tab', 0)))
+            data = json.dumps(payload, indent=2)
         self.path.write_text(data, encoding='utf-8')
 
     def show(self, parent, stop_output):

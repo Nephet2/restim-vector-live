@@ -396,7 +396,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "/v1/generated-motion/resume", "/v1/generated-motion/authored",
                 "/v1/event/trigger", "/v1/event/cancel",
                 "/v1/modifier/target", "/v1/modifier/stroke-range", "/v1/modifier/tempo", "/v1/modifier/restore",
-                "/v1/remote/levels", "/v1/pressure/config", "/v1/pressure/connect", "/v1/semantic/civet-mode"):
+                "/v1/remote/levels", "/v1/pressure/config", "/v1/pressure/connect", "/v1/semantic/civet-mode", "/v1/semantic/pawprints-mode", "/v1/pawprints/connect", "/v1/pawprints/arm"):
             self._send(404, {"ok": False, "error": "not found"})
             return
         if not self._authorized("POST", path):
