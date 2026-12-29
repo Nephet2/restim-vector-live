@@ -1019,16 +1019,16 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     split_row.grid(row=8, column=0, columnspan=7, sticky="w", pady=(8, 0))
     ttk.Checkbutton(
         split_row,
-        text="Split-Stroke Cascade (0–50% Primary ↔ 50–100% Prostate)",
+        text="Split-Stroke Cascade (50–100% Primary ↔ 0–50% Prostate)",
         variable=app.split_stroke_enabled,
         command=lambda: app._publish_output_config(),
     ).pack(side="left", padx=(0, 8))
     add_help_badge(
         split_row,
         "Splits one funscript L0 stroke across two electrically isolated ReStim boxes without hardware "
-        "clock sync (idea: edger477). Lower half drives Primary across its full 0-100% electrode span; "
-        "upper half drives Prostate across its full 0-100% span. Crossfade smoothly tapers volume across "
-        "the midpoint so there is no abrupt step (set Crossfade to 0.00 for a hard split).",
+        "clock sync (idea: edger477). Upper half (50-100%) drives Primary A->B->C; lower half (0-50%) "
+        "drives Prostate A->B->C->B->A; return drives Primary C->B->A. Idle floor=1.00 keeps both "
+        "volumes steady with zero snapping (lower Idle floor gently ducks the waiting box).",
     ).pack(side="left", padx=(0, 10))
     ttk.Label(split_row, text="Split:").pack(side="left")
     sp_pt = ttk.Spinbox(split_row, from_=0.20, to=0.80, increment=0.05, textvariable=app.split_stroke_point, width=5)
@@ -1041,7 +1041,7 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     sp_fl.pack(side="left", padx=(3, 8))
     ttk.Checkbutton(
         split_row,
-        text="Swap halves (Prostate 0–50%)",
+        text="Swap halves (Primary 0–50%)",
         variable=app.split_stroke_invert,
         command=lambda: app._publish_output_config(),
     ).pack(side="left")

@@ -35,58 +35,59 @@ def test_split_stroke_default_steady_volume_no_snap():
 
 
 def test_split_stroke_endpoints_and_midpoint():
-    # Bottom of stroke (0.0): Primary at 0.0, full weight; Prostate muted when idle_floor=0.0
+    # Default top-down funscript orientation:
+    #   Upper half (0.50..1.00) -> Primary; Lower half (0.00..0.50) -> Prostate.
     r0 = split_stroke(0.0, split=0.50, crossfade=0.16, idle_floor=0.0)
-    assert r0.primary_l0 == pytest.approx(0.0)
     assert r0.prostate_l0 == pytest.approx(0.0)
-    assert r0.primary_weight == pytest.approx(1.0)
-    assert r0.prostate_weight == pytest.approx(0.0)
+    assert r0.primary_l0 == pytest.approx(0.0)
+    assert r0.prostate_weight == pytest.approx(1.0)
+    assert r0.primary_weight == pytest.approx(0.0)
 
-    # Quarter stroke (0.25): Primary at 50% of its span, full weight; Prostate muted
+    # Quarter stroke (0.25): Prostate at 50% of its span, full weight; Primary muted
     r25 = split_stroke(0.25, split=0.50, crossfade=0.16, idle_floor=0.0)
-    assert r25.primary_l0 == pytest.approx(0.5)
-    assert r25.primary_weight == pytest.approx(1.0)
-    assert r25.prostate_weight == pytest.approx(0.0)
+    assert r25.prostate_l0 == pytest.approx(0.5)
+    assert r25.prostate_weight == pytest.approx(1.0)
+    assert r25.primary_weight == pytest.approx(0.0)
 
     # Exact midpoint (0.50): 50/50 cosine crossfade, sum == 1.0
     r50 = split_stroke(0.50, split=0.50, crossfade=0.16, idle_floor=0.0)
-    assert r50.primary_l0 == pytest.approx(1.0)
-    assert r50.prostate_l0 == pytest.approx(0.0)
+    assert r50.prostate_l0 == pytest.approx(1.0)
+    assert r50.primary_l0 == pytest.approx(0.0)
     assert r50.primary_weight == pytest.approx(0.5)
     assert r50.prostate_weight == pytest.approx(0.5)
 
-    # Three-quarter stroke (0.75): Prostate at 50% of its span, full weight; Primary muted
+    # Three-quarter stroke (0.75): Primary at 50% of its span, full weight; Prostate muted
     r75 = split_stroke(0.75, split=0.50, crossfade=0.16, idle_floor=0.0)
-    assert r75.prostate_l0 == pytest.approx(0.5)
-    assert r75.primary_weight == pytest.approx(0.0)
-    assert r75.prostate_weight == pytest.approx(1.0)
+    assert r75.primary_l0 == pytest.approx(0.5)
+    assert r75.primary_weight == pytest.approx(1.0)
+    assert r75.prostate_weight == pytest.approx(0.0)
 
-    # Top of stroke (1.0): Prostate at 1.0, full weight; Primary muted
+    # Top of stroke (1.0): Primary at 1.0, full weight; Prostate muted
     r100 = split_stroke(1.0, split=0.50, crossfade=0.16, idle_floor=0.0)
-    assert r100.prostate_l0 == pytest.approx(1.0)
-    assert r100.primary_weight == pytest.approx(0.0)
-    assert r100.prostate_weight == pytest.approx(1.0)
+    assert r100.primary_l0 == pytest.approx(1.0)
+    assert r100.primary_weight == pytest.approx(1.0)
+    assert r100.prostate_weight == pytest.approx(0.0)
 
 
 def test_split_stroke_crossfade_conservation_and_monotonicity():
-    prev_p = 1.0
-    prev_s = 0.0
+    prev_p = 0.0
+    prev_s = 1.0
     for i in range(101):
         res = split_stroke(i / 100.0, split=0.50, crossfade=0.20, idle_floor=0.0)
         assert res.primary_weight + res.prostate_weight == pytest.approx(1.0, abs=1e-9)
-        assert res.primary_weight <= prev_p + 1e-12
-        assert res.prostate_weight >= prev_s - 1e-12
+        assert res.primary_weight >= prev_p - 1e-12
+        assert res.prostate_weight <= prev_s + 1e-12
         prev_p, prev_s = res.primary_weight, res.prostate_weight
 
 
 def test_split_stroke_hard_cut_and_invert():
     r_lo = split_stroke(0.49, split=0.50, crossfade=0.0, idle_floor=0.0)
-    assert r_lo.primary_weight == 1.0 and r_lo.prostate_weight == 0.0
+    assert r_lo.prostate_weight == 1.0 and r_lo.primary_weight == 0.0
     r_hi = split_stroke(0.50, split=0.50, crossfade=0.0, idle_floor=0.0)
-    assert r_hi.primary_weight == 0.0 and r_hi.prostate_weight == 1.0
+    assert r_hi.prostate_weight == 0.0 and r_hi.primary_weight == 1.0
 
-    # Swapped halves: Prostate takes 0-50%, Primary takes 50-100%
+    # Swapped halves: Primary takes 0-50%, Prostate takes 50-100%
     inv = split_stroke(0.25, split=0.50, crossfade=0.16, invert_boxes=True, idle_floor=0.0)
-    assert inv.prostate_l0 == pytest.approx(0.5)
-    assert inv.prostate_weight == pytest.approx(1.0)
-    assert inv.primary_weight == pytest.approx(0.0)
+    assert inv.primary_l0 == pytest.approx(0.5)
+    assert inv.primary_weight == pytest.approx(1.0)
+    assert inv.prostate_weight == pytest.approx(0.0)

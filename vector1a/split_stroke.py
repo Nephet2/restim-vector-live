@@ -112,16 +112,19 @@ def split_stroke(
     w_low = floor + (1.0 - floor) * w_low
     w_high = floor + (1.0 - floor) * w_high
 
+    # Default (invert_boxes=False): natural top-down funscript orientation
+    #   Upper half (split..1.0) -> Primary (Restim 1 A->B->C down to split, then C->B->A back up)
+    #   Lower half (0.0..split) -> Prostate (Restim 2 A->B->C->B->A across bottom half)
     if invert_boxes:
         return SplitStrokeResult(
-            primary_l0=high_l0,
-            prostate_l0=low_l0,
-            primary_weight=w_high,
-            prostate_weight=w_low,
+            primary_l0=low_l0,
+            prostate_l0=high_l0,
+            primary_weight=w_low,
+            prostate_weight=w_high,
         )
     return SplitStrokeResult(
-        primary_l0=low_l0,
-        prostate_l0=high_l0,
-        primary_weight=w_low,
-        prostate_weight=w_high,
+        primary_l0=high_l0,
+        prostate_l0=low_l0,
+        primary_weight=w_high,
+        prostate_weight=w_low,
     )

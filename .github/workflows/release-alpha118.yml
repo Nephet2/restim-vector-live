@@ -1,0 +1,68 @@
+name: Publish alpha118 Windows EXE & source
+on:
+  push:
+    branches: [release/1.6.0-alpha118]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install ".[test,preview]"
+      - run: python -m pytest -q
+      - run: python -m compileall -q vector1a packaging standalone_entry.py
+
+  package:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify source version
+        shell: pwsh
+        run: |
+          $version = python -c "from vector1a import __version__; print(__version__)"
+          if ($version -ne '1.6.0-alpha118') { throw "Expected 1.6.0-alpha118, got $version" }
+      - name: Install runtime dependencies and PyInstaller
+        run: |
+          python -m pip install ".[preview]" pyinstaller
+      - name: Build Windows Executable ZIP (no Python required)
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File build-exe.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed" }
+          $exeZip = "dist/Vector1A-1.6.0-alpha118-windows-exe.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exeZip).Hash.ToLower()
+          "$hash  Vector1A-1.6.0-alpha118-windows-exe.zip" | Set-Content -Encoding ascii "$exeZip.sha256"
+      - name: Download hash-locked Windows wheels & build source ZIP
+        run: |
+          python -m pip download --no-deps --only-binary=:all: --require-hashes -r packaging/windows-py313-requirements.txt --dest wheels
+          python packaging/build_custom_source.py --wheel-dir wheels --output dist
+      - name: Publish or update GitHub Release v1.6.0-alpha118 with EXE & Source ZIPs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @(
+            'dist/Vector1A-1.6.0-alpha118-windows-exe.zip',
+            'dist/Vector1A-1.6.0-alpha118-windows-exe.zip.sha256',
+            'dist/Vector1A-1.6.0-alpha118-source-windows.zip',
+            'dist/Vector1A-1.6.0-alpha118-source-windows.zip.sha256'
+          )
+          $exists = gh release view v1.6.0-alpha118 --repo "$env:GITHUB_REPOSITORY" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload v1.6.0-alpha118 @assets --repo "$env:GITHUB_REPOSITORY" --clobber
+            gh release edit v1.6.0-alpha118 --repo "$env:GITHUB_REPOSITORY" --title 'Vector 1A v1.6.0-alpha118 — Dual-Box Split-Stroke Cascade, Steady Volume & Windows EXE' --notes-file RELEASE_NOTES_1.6.0-alpha118.md
+          } else {
+            gh release create v1.6.0-alpha118 @assets --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --prerelease --title 'Vector 1A v1.6.0-alpha118 — Dual-Box Split-Stroke Cascade, Steady Volume & Windows EXE' --notes-file RELEASE_NOTES_1.6.0-alpha118.md
+          }
