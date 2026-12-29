@@ -344,18 +344,32 @@ class OutputComposer:
                 split=config.split_stroke_point,
                 crossfade=config.split_stroke_crossfade,
                 invert_boxes=config.split_stroke_invert,
+                idle_floor=config.split_stroke_idle_floor,
+            )
+            pri_a, pri_b = split_prostate_arc(
+                split_res.primary_l0,
+                sample.beta,
+                prostate_mode=sample.mode,
             )
             pa, pb = split_prostate_arc(
                 split_res.prostate_l0,
                 sample.beta_prostate,
                 prostate_mode=getattr(self.engine, "prostate_mode", None),
             )
+            new_sweep = (
+                (split_res.prostate_l0, sample.prostate_sweep[1])
+                if sample.prostate_sweep is not None
+                else None
+            )
             sample = replace(
                 sample,
                 output_l0=split_res.primary_l0,
                 raw_l0=split_res.primary_l0,
+                alpha=pri_a,
+                beta=pri_b,
                 alpha_prostate=pa,
                 beta_prostate=pb,
+                prostate_sweep=new_sweep,
             )
         variation_depth = (sample.variation_depth
                            if config.speed_linked_variation else 1.0)

@@ -94,6 +94,7 @@ class OutputConfig:
     split_stroke_point: float = 0.50
     split_stroke_crossfade: float = 0.16
     split_stroke_invert: bool = False
+    split_stroke_idle_floor: float = 1.00
 
 
 def freeze_curves(curves):

@@ -1036,13 +1036,16 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     ttk.Label(split_row, text="Crossfade:").pack(side="left")
     sp_cf = ttk.Spinbox(split_row, from_=0.00, to=0.40, increment=0.02, textvariable=app.split_stroke_crossfade, width=5)
     sp_cf.pack(side="left", padx=(3, 8))
+    ttk.Label(split_row, text="Idle floor:").pack(side="left")
+    sp_fl = ttk.Spinbox(split_row, from_=0.00, to=1.00, increment=0.05, textvariable=app.split_stroke_idle_floor, width=5)
+    sp_fl.pack(side="left", padx=(3, 8))
     ttk.Checkbutton(
         split_row,
         text="Swap halves (Prostate 0–50%)",
         variable=app.split_stroke_invert,
         command=lambda: app._publish_output_config(),
     ).pack(side="left")
-    for w in (sp_pt, sp_cf):
+    for w in (sp_pt, sp_cf, sp_fl):
         w.bind("<FocusOut>", lambda _e: app._publish_output_config(), add="+")
         w.bind("<Return>", lambda _e: app._publish_output_config(), add="+")
 

@@ -71,17 +71,25 @@ def split_stroke(
     split: float = 0.50,
     crossfade: float = 0.16,
     invert_boxes: bool = False,
+    idle_floor: float = 1.0,
 ) -> SplitStrokeResult:
-    """Compute remapped local positions (0..1) and smooth crossfade weights for Primary & Prostate."""
+    """Compute remapped local positions (0..1) and gentle crossfade volume weights.
+
+    `idle_floor` (0.0..1.0, default 1.0 = steady volume with zero snapping):
+      - 1.0 : both boxes keep their normal volume (no painful 0% -> max% snaps),
+              while motion cascades Primary A->B->C -> Prostate A->B->C->B->A -> Primary C->B->A.
+      - <1.0: smoothly ducks the waiting box down to `idle_floor` across the cosine crossfade.
+    """
     pos = clamp01(float(l0))
     sp = min(0.80, max(0.20, float(split)))
     cf = min(0.40, max(0.0, float(crossfade)))
+    floor = clamp01(float(idle_floor))
 
     # Remap each half to a full 0..1 sweep on its respective box
     low_l0 = clamp01(pos / sp)
     high_l0 = clamp01((pos - sp) / (1.0 - sp))
 
-    # Smooth cosine crossfade centered at `sp` (w_low + w_high == 1.0 everywhere)
+    # Smooth cosine crossfade centered at `sp` (w_low + w_high == 1.0 before floor)
     if cf <= 1e-6:
         if pos < sp:
             w_low, w_high = 1.0, 0.0
@@ -99,6 +107,10 @@ def split_stroke(
             t = (pos - lo) / max(1e-9, hi - lo)
             w_low = 0.5 * (1.0 + math.cos(math.pi * t))
             w_high = 1.0 - w_low
+
+    # Apply idle_floor so volume never snaps painfully to 0% unless explicitly requested
+    w_low = floor + (1.0 - floor) * w_low
+    w_high = floor + (1.0 - floor) * w_high
 
     if invert_boxes:
         return SplitStrokeResult(
