@@ -344,6 +344,7 @@ class VectorApp:
         "howl_width", "howl_pan", "howl_boost", "howl_sigma", "howl_pulse", "howl_thump", "howl_freq_min", "howl_freq_max", "howl_balance_a", "howl_balance_b", "howl_scaling", "howl_position_strength", "match_spatial_intensity",
         "mfp_host", "mfp_port", "restim_host", "restim_port", "prostate_host", "prostate_port",
         "prostate_harmony_style",
+        "split_stroke_enabled", "split_stroke_point", "split_stroke_crossfade", "split_stroke_invert",
         "timeline_media_host", "timeline_vlc_port", "timeline_vlc_password", "timeline_mpc_port",
         "direct_mpc_host", "direct_mpc_port", "direct_here_host", "direct_here_port",
         "direct_deovr_host", "direct_deovr_port",
@@ -564,6 +565,10 @@ class VectorApp:
         self.prostate_axis_fallback_to_l0 = tk.BooleanVar(value=True)
         self.prostate_axis_status = tk.StringVar(value="Shared L0")
         self.prostate_harmony_style = tk.StringVar(value=DEFAULT_HARMONY_LABEL)
+        self.split_stroke_enabled = tk.BooleanVar(value=False)
+        self.split_stroke_point = tk.DoubleVar(value=0.50)
+        self.split_stroke_crossfade = tk.DoubleVar(value=0.16)
+        self.split_stroke_invert = tk.BooleanVar(value=False)
         self.four_phase_return_depth = tk.DoubleVar(value=0.30)
         self.four_phase_invert = tk.BooleanVar(value=False)
         self.four_phase_volume_ceiling = tk.DoubleVar(value=0.85)
@@ -2580,6 +2585,12 @@ class VectorApp:
                 "bottom_focus": self.director_bottom_focus.get(),
                 "symphony_mix": self._active_director_profile("symphony_mix"),
                 "prostate_harmony": resolve_harmony(self.prostate_harmony_style.get()).label,
+                "split_stroke": {
+                    "enabled": bool(self.split_stroke_enabled.get()),
+                    "split": round(float(self.split_stroke_point.get()), 2),
+                    "crossfade": round(float(self.split_stroke_crossfade.get()), 2),
+                    "invert_boxes": bool(self.split_stroke_invert.get()),
+                },
                 "l0_shaping": self._l0_shaping_state(),
                 "l0_sync": self._l0_sync_state(),
                 "anatomy_map": {

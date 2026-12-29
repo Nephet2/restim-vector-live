@@ -1,0 +1,75 @@
+"""Dual-Box Split-Stroke Cascade (0-50% Primary <-> 50-100% Prostate with smooth crossfade).
+
+Splits a single funscript L0 stroke (0..1) across two electrically isolated ReStim boxes
+without requiring hardware clock synchronization:
+  - Lower half  (0 .. split) : drives Box A across its full 0..1 electrode span.
+  - Upper half  (split .. 1) : drives Box B across its full 0..1 electrode span.
+  - Crossfade band (split +/- crossfade/2) : cosine power-preserving handoff so there is
+    no abrupt step at the midpoint (set crossfade=0.0 for a crisp hard split).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+
+@dataclass(frozen=True)
+class SplitStrokeResult:
+    primary_l0: float
+    prostate_l0: float
+    primary_weight: float
+    prostate_weight: float
+
+
+def clamp01(value: float) -> float:
+    return 0.0 if value <= 0.0 else (1.0 if value >= 1.0 else float(value))
+
+
+def split_stroke(
+    l0: float,
+    *,
+    split: float = 0.50,
+    crossfade: float = 0.16,
+    invert_boxes: bool = False,
+) -> SplitStrokeResult:
+    """Compute remapped local positions (0..1) and smooth crossfade weights for Primary & Prostate."""
+    pos = clamp01(float(l0))
+    sp = min(0.80, max(0.20, float(split)))
+    cf = min(0.40, max(0.0, float(crossfade)))
+
+    # Remap each half to a full 0..1 sweep on its respective box
+    low_l0 = clamp01(pos / sp)
+    high_l0 = clamp01((pos - sp) / (1.0 - sp))
+
+    # Smooth cosine crossfade centered at `sp` (w_low + w_high == 1.0 everywhere)
+    if cf <= 1e-6:
+        if pos < sp:
+            w_low, w_high = 1.0, 0.0
+        else:
+            w_low, w_high = 0.0, 1.0
+    else:
+        half = cf * 0.5
+        lo = max(0.0, sp - half)
+        hi = min(1.0, sp + half)
+        if pos <= lo:
+            w_low, w_high = 1.0, 0.0
+        elif pos >= hi:
+            w_low, w_high = 0.0, 1.0
+        else:
+            t = (pos - lo) / max(1e-9, hi - lo)
+            w_low = 0.5 * (1.0 + math.cos(math.pi * t))
+            w_high = 1.0 - w_low
+
+    if invert_boxes:
+        return SplitStrokeResult(
+            primary_l0=high_l0,
+            prostate_l0=low_l0,
+            primary_weight=w_high,
+            prostate_weight=w_low,
+        )
+    return SplitStrokeResult(
+        primary_l0=low_l0,
+        prostate_l0=high_l0,
+        primary_weight=w_low,
+        prostate_weight=w_high,
+    )

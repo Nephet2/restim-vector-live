@@ -20,6 +20,7 @@ from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED
 from .focus import apply_top_focus, apply_bottom_focus_arc, apply_bottom_focus_window
 from .spatial_gain import apply_gain
+from .split_stroke import split_stroke
 from .fourphase import (ELECTRODE_ORDERS, adaptive_crossover_width, apply_group_delay,
                         depth_spread, directional_crossover_profile, map_electrode_order,
                         morph_electrode_order, moving_sequence_window, sequence_cycle_stage,
@@ -336,6 +337,20 @@ class OutputComposer:
 
     def compose(self, sample: OutputSample, config: OutputConfig) -> CompositionResult:
         sample = self._blend_motion(sample, config.magik_keyframe_arcs)
+        split_res = None
+        if config.split_stroke_enabled:
+            split_res = split_stroke(
+                sample.output_l0,
+                split=config.split_stroke_point,
+                crossfade=config.split_stroke_crossfade,
+                invert_boxes=config.split_stroke_invert,
+            )
+            sample = replace(
+                sample,
+                output_l0=split_res.primary_l0,
+                raw_l0=split_res.primary_l0,
+                alpha_prostate=split_res.prostate_l0,
+            )
         variation_depth = (sample.variation_depth
                            if config.speed_linked_variation else 1.0)
         motion_delta = sample.output_l0 - self._motion_send_last_l0
@@ -583,6 +598,12 @@ class OutputComposer:
             if authored_v0 is not None:
                 authored_overrides = dict(authored_overrides)
                 authored_overrides["V0"] = authored_v0
+        if split_res is not None:
+            primary_volume = min(1.0, max(0.0, primary_volume * split_res.primary_weight))
+            bottom_volume = min(1.0, max(0.0, bottom_volume * split_res.prostate_weight))
+            if authored_overrides and "V0" in authored_overrides:
+                authored_overrides = dict(authored_overrides)
+                authored_overrides["V0"] = min(1.0, max(0.0, authored_overrides["V0"] * split_res.primary_weight))
         if config.volume <= 0.0:
             # Zero Base volume mutes both generated outputs.  Queued samples were
             # scaled by the earlier Base volume, and dividing them by zero above

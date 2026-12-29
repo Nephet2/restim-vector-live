@@ -17,26 +17,26 @@ from .pressure_control import CurveLoop, DEFAULTS, PressureControl, _is_positive
 
 MOTION_MODE_PRESETS = {
     'thrust_reward': {
-        'label': 'Green Light — Thrust Reward (85% → 100%)',
-        'vol_curve': {'points': [[0, 85], [50, 93], [100, 100]], 'interpolation': 'smooth'},
+        'label': 'Green Light — Thrust Reward (80% → 100%)',
+        'vol_curve': {'points': [[0, 80], [50, 90], [100, 100]], 'interpolation': 'smooth'},
         'narration_cue': (
-            "GREEN LIGHT — THRUST REWARD (85% baseline, surging to 100% as he matches the L0 rhythm). "
+            "GREEN LIGHT — THRUST REWARD (80% baseline, surging to 100% as he matches the L0 rhythm). "
             "Egg him on to stay locked onto the beat and earn the full surge."
         ),
     },
     'punish_motion': {
-        'label': 'Red Light — Hold Still (85% → 65%)',
-        'vol_curve': {'points': [[0, 85], [12, 85], [20, 65], [100, 65]], 'interpolation': 'smooth'},
+        'label': 'Red Light — Hold Still (80% → 60%)',
+        'vol_curve': {'points': [[0, 80], [12, 80], [20, 60], [100, 60]], 'interpolation': 'smooth'},
         'narration_cue': (
-            "RED LIGHT — HOLD STILL (85% with a heartbeat-forgiving shelf, dropping sharply to 65% on any real fidget). "
+            "RED LIGHT — HOLD STILL (80% with a heartbeat-forgiving shelf, dropping sharply to 60% on any real fidget). "
             "Warn him coolly that any voluntary movement is counterproductive."
         ),
     },
     'neutral': {
-        'label': 'Amber — Flat (85% → 85%)',
-        'vol_curve': {'points': [[0, 85], [100, 85]], 'interpolation': 'linear'},
+        'label': 'Amber — Flat (80% → 80%)',
+        'vol_curve': {'points': [[0, 80], [100, 80]], 'interpolation': 'linear'},
         'narration_cue': (
-            "AMBER — STEADY BASELINE (85% flat regardless of movement — let him breathe and settle)."
+            "AMBER — STEADY BASELINE (80% flat regardless of movement — let him breathe and settle)."
         ),
     },
 }

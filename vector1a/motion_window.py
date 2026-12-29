@@ -226,7 +226,7 @@ def show(control, parent, stop_output, device_kind: str = "pawprints"):
 
     ttk.Label(box, textvariable=hint_var, wraplength=980, foreground="#444").pack(anchor="w", pady=(0, 6))
 
-    # ---- Movement Game Presets (Work for It 85->100%, Hold Still 85->65%, Normal / Flat) ----
+    # ---- Movement Game Presets (Green Light 80->100%, Hold Still 80->60%, Amber Flat 80%) ----
     mm_row = ttk.Frame(box)
     mm_row.pack(fill="x", pady=(0, 6))
     ttk.Label(mm_row, text="Movement Mode (Semantic):", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 6))
@@ -244,7 +244,7 @@ def show(control, parent, stop_output, device_kind: str = "pawprints"):
 
     for mkey, mlabel in (
         ("punish_motion", "🔴 Red Light (Hold Still)"),
-        ("neutral", "🟡 Amber (Flat 85%)"),
+        ("neutral", "🟡 Amber (Flat 80%)"),
         ("thrust_reward", "🟢 Green Light (Thrust Sync)"),
     ):
         b = tk.Button(mm_row, text=mlabel, relief="groove", padx=8, pady=2, command=lambda k=mkey: _apply_motion_mode(k))

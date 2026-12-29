@@ -80,7 +80,7 @@ class TrafficLightOverlay:
         self.sub_var = tk.StringVar(value="STEADY")
         self.sub_lbl = tk.Label(frame, textvariable=self.sub_var, bg="#0b1220", fg="#94a3b8", font=("Segoe UI", 8, "bold"))
         self.sub_lbl.pack(pady=(0, 2))
-        self.hz_var = tk.StringVar(value="85% flat")
+        self.hz_var = tk.StringVar(value="80% flat")
         self.hz_lbl = tk.Label(frame, textvariable=self.hz_var, bg="#0b1220", fg="#64748b", font=("Segoe UI", 8))
         self.hz_lbl.pack(pady=(0, 6))
 
@@ -146,7 +146,7 @@ class TrafficLightOverlay:
             self.title_var.set("AMBER")
             self.title_lbl.configure(fg="#fbbf24")
             self.sub_var.set("STEADY")
-            self.hz_var.set("85% flat")
+            self.hz_var.set("80% flat")
 
         self.win.after(40, self._tick)
 

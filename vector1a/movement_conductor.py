@@ -261,11 +261,11 @@ class MovementConductor:
             return self.snapshot()
 
     def thrust_reward_volume_factor(self) -> float:
-        """When Thrust Reward is active and L0 rhythm is 0.5-2.0 Hz, returns 0.85..1.00 scaled by sync_score."""
+        """When Thrust Reward is active and L0 rhythm is 0.5-2.0 Hz, returns 0.80..1.00 scaled by sync_score."""
         with self.lock:
             if self.sync_source == "none" or self.sync_status == "idle":
                 return 1.0
-            return round(0.85 + 0.15 * self.sync_score, 4)
+            return round(0.80 + 0.20 * self.sync_score, 4)
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:

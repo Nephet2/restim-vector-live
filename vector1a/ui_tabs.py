@@ -1014,6 +1014,38 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     ).pack(side="left", padx=(0, 12))
     ttk.Label(axis_row, textvariable=app.prostate_axis_status, foreground="#4b5563").pack(side="left")
 
+    # Dual-Box Split-Stroke Cascade (0-50% Primary <-> 50-100% Prostate with smooth crossfade)
+    split_row = ttk.Frame(prostate)
+    split_row.grid(row=8, column=0, columnspan=7, sticky="w", pady=(8, 0))
+    ttk.Checkbutton(
+        split_row,
+        text="Split-Stroke Cascade (0–50% Primary ↔ 50–100% Prostate)",
+        variable=app.split_stroke_enabled,
+        command=lambda: app._publish_output_config(),
+    ).pack(side="left", padx=(0, 8))
+    add_help_badge(
+        split_row,
+        "Splits one funscript L0 stroke across two electrically isolated ReStim boxes without hardware "
+        "clock sync (idea: edger477). Lower half drives Primary across its full 0-100% electrode span; "
+        "upper half drives Prostate across its full 0-100% span. Crossfade smoothly tapers volume across "
+        "the midpoint so there is no abrupt step (set Crossfade to 0.00 for a hard split).",
+    ).pack(side="left", padx=(0, 10))
+    ttk.Label(split_row, text="Split:").pack(side="left")
+    sp_pt = ttk.Spinbox(split_row, from_=0.20, to=0.80, increment=0.05, textvariable=app.split_stroke_point, width=5)
+    sp_pt.pack(side="left", padx=(3, 8))
+    ttk.Label(split_row, text="Crossfade:").pack(side="left")
+    sp_cf = ttk.Spinbox(split_row, from_=0.00, to=0.40, increment=0.02, textvariable=app.split_stroke_crossfade, width=5)
+    sp_cf.pack(side="left", padx=(3, 8))
+    ttk.Checkbutton(
+        split_row,
+        text="Swap halves (Prostate 0–50%)",
+        variable=app.split_stroke_invert,
+        command=lambda: app._publish_output_config(),
+    ).pack(side="left")
+    for w in (sp_pt, sp_cf):
+        w.bind("<FocusOut>", lambda _e: app._publish_output_config(), add="+")
+        w.bind("<Return>", lambda _e: app._publish_output_config(), add="+")
+
     # 4. Advanced Tuning Section (toggled by top-bar "Advanced tuning" checkbox!)
     adv_notice = ttk.Label(
         body,
