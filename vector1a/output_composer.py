@@ -345,7 +345,11 @@ class OutputComposer:
                 crossfade=config.split_stroke_crossfade,
                 invert_boxes=config.split_stroke_invert,
             )
-            pa, pb = split_prostate_arc(split_res.prostate_l0, sample.beta_prostate)
+            pa, pb = split_prostate_arc(
+                split_res.prostate_l0,
+                sample.beta_prostate,
+                prostate_mode=getattr(self.engine, "prostate_mode", None),
+            )
             sample = replace(
                 sample,
                 output_l0=split_res.primary_l0,

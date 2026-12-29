@@ -2,6 +2,7 @@
 import math
 import pytest
 
+from vector1a.motion import MotionMode
 from vector1a.split_stroke import split_prostate_arc, split_stroke
 
 
@@ -13,6 +14,16 @@ def test_split_prostate_arc_hugs_outer_circle():
             assert radius == pytest.approx(0.5, abs=1e-6)
             if 0 < i < 100:
                 assert (b - 0.5) * expected_side > 0.0
+
+
+def test_split_prostate_arc_mode2_full_240_abc_sweep():
+    # Mode 2 (TOP_LEFT_BOTTOM_RIGHT): 240 deg sweep from A -> B -> C on radius 0.5
+    pts = [split_prostate_arc(i / 100.0, prostate_mode=MotionMode.TOP_LEFT_BOTTOM_RIGHT) for i in range(101)]
+    for a, b in pts:
+        assert math.hypot(a - 0.5, b - 0.5) == pytest.approx(0.5, abs=1e-6)
+    # Must span both left (B, beta < 0.1) and right (C, beta > 0.9) — not stuck at 6 o'clock!
+    assert min(b for _, b in pts) < 0.1
+    assert max(b for _, b in pts) > 0.9
 
 
 def test_split_stroke_endpoints_and_midpoint():

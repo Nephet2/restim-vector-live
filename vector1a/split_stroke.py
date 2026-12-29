@@ -25,15 +25,41 @@ def clamp01(value: float) -> float:
     return 0.0 if value <= 0.0 else (1.0 if value >= 1.0 else float(value))
 
 
-def split_prostate_arc(prostate_l0: float, orig_beta: float = 0.5) -> tuple[float, float]:
-    """Map remapped prostate_l0 (0..1) onto the exact outer circular rim (radius=0.5).
+def _rotate_about_center(alpha: float, beta: float, degrees: float) -> tuple[float, float]:
+    angle = math.radians(degrees)
+    x, y = alpha - 0.5, beta - 0.5
+    return (
+        0.5 + x * math.cos(angle) - y * math.sin(angle),
+        0.5 + x * math.sin(angle) + y * math.cos(angle),
+    )
 
-    Preserves the active side (left vs right of center 0.5) from orig_beta so the
-    3-phase dot glides smoothly along the circle perimeter instead of cutting a chord.
+
+def split_prostate_arc(
+    prostate_l0: float,
+    orig_beta: float = 0.5,
+    prostate_mode: object = None,
+) -> tuple[float, float]:
+    """Map remapped prostate_l0 (0..1) onto the active Prostate Mode's exact circular arc.
+
+    - Mode 2 / Mode 3 (A->B->C->B->A): exact 240 deg electrode-aligned rim arc from motion.py.
+    - Classic / Mode 1 / Mode 4: smooth 180 deg rim arc with stable side (no 6-o'clock side flip).
     """
     pos = clamp01(float(prostate_l0))
+    mode_name = getattr(prostate_mode, "name", None) or str(prostate_mode or "")
+    if mode_name in ("TOP_LEFT_BOTTOM_RIGHT", "TOP_RIGHT_BOTTOM_LEFT"):
+        theta = (3.0 * math.pi / 2.0) - pos * (4.0 * math.pi / 3.0)
+        alpha = 0.5 + 0.5 * math.cos(theta)
+        beta = 0.5 + 0.5 * math.sin(theta)
+        if mode_name == "TOP_RIGHT_BOTTOM_LEFT":
+            beta = 1.0 - beta
+            alpha, beta = _rotate_about_center(alpha, beta, 30.0)
+        else:
+            alpha, beta = _rotate_about_center(alpha, beta, -30.0)
+        return clamp01(alpha), clamp01(beta)
+
     theta = (1.0 - pos) * math.pi  # pos=1 -> top (A, alpha=1.0), pos=0 -> bottom (alpha=0.0)
-    side = -1.0 if float(orig_beta) < 0.5 else 1.0
+    # Keep a consistent rim side unless orig_beta is clearly on the opposite side (avoids 6-o'clock flip)
+    side = -1.0 if float(orig_beta) < 0.48 else 1.0
     alpha = 0.5 + 0.5 * math.cos(theta)
     beta = 0.5 + side * 0.5 * math.sin(theta)
     return clamp01(alpha), clamp01(beta)
