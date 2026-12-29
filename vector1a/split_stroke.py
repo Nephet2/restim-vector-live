@@ -25,6 +25,20 @@ def clamp01(value: float) -> float:
     return 0.0 if value <= 0.0 else (1.0 if value >= 1.0 else float(value))
 
 
+def split_prostate_arc(prostate_l0: float, orig_beta: float = 0.5) -> tuple[float, float]:
+    """Map remapped prostate_l0 (0..1) onto the exact outer circular rim (radius=0.5).
+
+    Preserves the active side (left vs right of center 0.5) from orig_beta so the
+    3-phase dot glides smoothly along the circle perimeter instead of cutting a chord.
+    """
+    pos = clamp01(float(prostate_l0))
+    theta = (1.0 - pos) * math.pi  # pos=1 -> top (A, alpha=1.0), pos=0 -> bottom (alpha=0.0)
+    side = -1.0 if float(orig_beta) < 0.5 else 1.0
+    alpha = 0.5 + 0.5 * math.cos(theta)
+    beta = 0.5 + side * 0.5 * math.sin(theta)
+    return clamp01(alpha), clamp01(beta)
+
+
 def split_stroke(
     l0: float,
     *,

@@ -2,7 +2,17 @@
 import math
 import pytest
 
-from vector1a.split_stroke import split_stroke
+from vector1a.split_stroke import split_prostate_arc, split_stroke
+
+
+def test_split_prostate_arc_hugs_outer_circle():
+    for orig_beta, expected_side in ((0.2, -1), (0.8, 1)):
+        for i in range(101):
+            a, b = split_prostate_arc(i / 100.0, orig_beta=orig_beta)
+            radius = math.hypot(a - 0.5, b - 0.5)
+            assert radius == pytest.approx(0.5, abs=1e-6)
+            if 0 < i < 100:
+                assert (b - 0.5) * expected_side > 0.0
 
 
 def test_split_stroke_endpoints_and_midpoint():

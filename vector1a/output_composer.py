@@ -20,7 +20,7 @@ from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED
 from .focus import apply_top_focus, apply_bottom_focus_arc, apply_bottom_focus_window
 from .spatial_gain import apply_gain
-from .split_stroke import split_stroke
+from .split_stroke import split_prostate_arc, split_stroke
 from .fourphase import (ELECTRODE_ORDERS, adaptive_crossover_width, apply_group_delay,
                         depth_spread, directional_crossover_profile, map_electrode_order,
                         morph_electrode_order, moving_sequence_window, sequence_cycle_stage,
@@ -345,11 +345,13 @@ class OutputComposer:
                 crossfade=config.split_stroke_crossfade,
                 invert_boxes=config.split_stroke_invert,
             )
+            pa, pb = split_prostate_arc(split_res.prostate_l0, sample.beta_prostate)
             sample = replace(
                 sample,
                 output_l0=split_res.primary_l0,
                 raw_l0=split_res.primary_l0,
-                alpha_prostate=split_res.prostate_l0,
+                alpha_prostate=pa,
+                beta_prostate=pb,
             )
         variation_depth = (sample.variation_depth
                            if config.speed_linked_variation else 1.0)
