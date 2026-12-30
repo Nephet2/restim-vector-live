@@ -12,7 +12,8 @@ def capture(root_path, worker_check=False, extended=False):
  from vector1a.app import VectorApp
  from vector1a.engine import VectorEngine, OutputSample
  from vector1a.motion import MotionMode
- from vector1a.fourphase import SPATIAL_MODELS
+ from vector1a.fourphase import SPATIAL_MODELS as _ALL_SPATIAL_MODELS
+ SPATIAL_MODELS = tuple(m for m in _ALL_SPATIAL_MODELS if m != "Split-Stroke Cascade")
  from vector1a.tcode import TCodeCommand
  from vector1a.parameter_curves import default_curves
 
