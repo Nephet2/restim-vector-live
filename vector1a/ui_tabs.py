@@ -285,6 +285,23 @@ def build_session_tab(app, body: ttk.Frame) -> None:
               foreground="#6b7280", wraplength=420, justify="left").grid(
         row=7, column=0, columnspan=4, sticky="w", pady=(2, 0)
     )
+    ttk.Separator(mfp, orient="horizontal").grid(row=8, column=0, columnspan=4, sticky="ew", pady=(10, 8))
+    bp_row = ttk.Frame(mfp)
+    bp_row.grid(row=9, column=0, columnspan=4, sticky="w")
+    ttk.Label(bp_row, text="Direct Web / FapTap (Intiface / OSR WS)", font=("TkDefaultFont", 9, "bold")).pack(side="left", padx=(0, 8))
+    ttk.Label(bp_row, text="Port:").pack(side="left")
+    ttk.Spinbox(bp_row, from_=1, to=65535, textvariable=app.buttplug_port, width=6).pack(side="left", padx=(3, 8))
+    ttk.Button(bp_row, text="Start Web Input", command=app.start_buttplug_server).pack(side="left", padx=(0, 5))
+    ttk.Button(bp_row, text="Stop", command=app.stop_buttplug_server).pack(side="left")
+    ttk.Label(mfp, textvariable=app.buttplug_status, foreground="#0f766e", width=1, anchor="w").grid(
+        row=10, column=0, columnspan=4, sticky="ew", pady=(4, 0)
+    )
+    ttk.Label(
+        mfp,
+        text="No MFP needed: click Start Web Input, then on FapTap pick Connect → Intiface (ws://127.0.0.1:12345) "
+             "and select 'Vector 1A'. Tip: set Lookahead to 0–0.2 s and turn off Stroke phase texture for smooth browser sync.",
+        foreground="#6b7280", wraplength=420, justify="left",
+    ).grid(row=11, column=0, columnspan=4, sticky="w", pady=(2, 0))
     mfp.columnconfigure(1, weight=1)
 
     # Card 2: ReStim Outputs

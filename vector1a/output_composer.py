@@ -338,7 +338,7 @@ class OutputComposer:
     def compose(self, sample: OutputSample, config: OutputConfig) -> CompositionResult:
         sample = self._blend_motion(sample, config.magik_keyframe_arcs)
         split_res = None
-        if config.split_stroke_enabled:
+        if config.split_stroke_enabled or config.four_phase_spatial_model == "Split-Stroke Cascade":
             split_res = split_stroke(
                 sample.output_l0,
                 split=config.split_stroke_point,

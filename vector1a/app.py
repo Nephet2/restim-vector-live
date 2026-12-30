@@ -33,6 +33,7 @@ from .pawprints_motion import PawprintsControl
 from .motion_control import CombinedControl, MotionControl, PawprintsDrive
 from .restim_sensors import RestimSensorsHub
 from .movement_conductor import MovementConductor
+from .buttplug_server import ButtplugWebSocketServer
 from .custom_spatial import CurveEditor, make_preset, validate_curves, evaluate_curves, validate_profile, validated_profiles
 from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED, EventEngine, EventError, load_director_event_policy
@@ -248,6 +249,7 @@ class VectorApp:
     PRIMARY_SPATIAL_NAMES = {
         "top_moving_focus": "Top — Moving Focus",
         "top_depth_spread": "Top — Depth Spread",
+        "top_split_stroke_cascade": "Top — Split-Stroke Cascade",
         "top_howl_positional": "Top — Howl Positional",
         "top_howl_dynamic": "Top — Howl Dynamic",
         "top_custom": "Top - Custom curves",
@@ -432,6 +434,8 @@ class VectorApp:
         self.prostate_status = tk.StringVar(value="Disconnected")
         self.mfp_host = tk.StringVar(value="127.0.0.1")
         self.mfp_port = tk.IntVar(value=12345)
+        self.buttplug_port = tk.IntVar(value=12345)
+        self.buttplug_status = tk.StringVar(value="Stopped (ready for FapTap / Intiface / OSR WS)")
         self.restim_host = tk.StringVar(value="127.0.0.1")
         self.restim_port = tk.IntVar(value=12346)
         self.prostate_host = tk.StringVar(value="127.0.0.1")
@@ -791,6 +795,10 @@ class VectorApp:
         self.movement_conductor = MovementConductor(self.motion_control, self.pressure_control, self.restim_sensors)
         self.motion_control.conductor = self.movement_conductor
         self.restim_sensors.imu_control.conductor = self.movement_conductor
+        self.buttplug_server = ButtplugWebSocketServer(
+            on_l0=lambda pos, dur: self._receive_l0(pos, interval_ms=dur),
+            on_status=lambda msg: self._status_updates.put((self.buttplug_status, msg)),
+        )
         self.output_control = CombinedControl(
             self.pressure_control,
             self.motion_control,
@@ -1582,9 +1590,25 @@ class VectorApp:
 
     def start_listener(self) -> None:
         try:
-            self.listener.start(self.mfp_host.get().strip(), self.mfp_port.get())
+            port = int(self.mfp_port.get())
+            if hasattr(self, "buttplug_server") and self.buttplug_server.running and self.buttplug_server.port == port:
+                self.buttplug_server.stop()
+            self.listener.start(self.mfp_host.get().strip(), port)
         except Exception as exc:
             messagebox.showerror("MFP listener", str(exc))
+
+    def start_buttplug_server(self) -> None:
+        try:
+            port = int(self.buttplug_port.get())
+            if port == int(self.mfp_port.get()):
+                self.listener.stop()
+            self.buttplug_server.start(self.mfp_host.get().strip() or "127.0.0.1", port)
+        except Exception as exc:
+            messagebox.showerror("FapTap / Intiface WS", str(exc))
+
+    def stop_buttplug_server(self) -> None:
+        if hasattr(self, "buttplug_server"):
+            self.buttplug_server.stop()
 
     def _validate_output_destinations(self, *, interactive: bool = True) -> bool:
         # Snapshot UI values on the caller/Tk thread; validation does no I/O.
@@ -4541,6 +4565,7 @@ class VectorApp:
     PRIMARY_SPATIAL_MODELS = {
         "top_moving_focus": "Moving focus",
         "top_depth_spread": "Depth spread",
+        "top_split_stroke_cascade": "Split-Stroke Cascade",
         "top_howl_positional": "Howl Positional",
         "top_howl_dynamic": "Howl Dynamic",
         "top_custom": "Custom",
@@ -4552,7 +4577,13 @@ class VectorApp:
                      if value == model), "top_moving_focus")
 
     def _sync_primary_spatial(self, *_args) -> None:
-        self.director_primary_spatial.set(self._primary_spatial_choice())
+        choice = self._primary_spatial_choice()
+        self.director_primary_spatial.set(choice)
+        if hasattr(self, "split_stroke_enabled"):
+            if choice == "top_split_stroke_cascade" and not self.split_stroke_enabled.get():
+                self.split_stroke_enabled.set(True)
+            elif choice != "top_split_stroke_cascade" and self.split_stroke_enabled.get():
+                self.split_stroke_enabled.set(False)
 
     def _set_director_primary_spatial(self, choice: str) -> None:
         if choice not in self.PRIMARY_SPATIAL_MODELS:
@@ -5656,6 +5687,8 @@ class VectorApp:
         self.motorbunny.close(stop=True)
         self.pressure_control.close()
         self.pawprints.close()
+        if hasattr(self, "buttplug_server"):
+            self.buttplug_server.stop()
         if hasattr(self, "restim_sensors"):
             self.restim_sensors.close()
         self.listener.stop()
