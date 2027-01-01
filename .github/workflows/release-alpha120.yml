@@ -1,7 +1,7 @@
-name: Publish alpha119 source
+name: Publish alpha120 source
 on:
   push:
-    branches: [release/1.6.0-alpha119]
+    branches: [release/1.6.0-alpha120]
 permissions:
   contents: read
 jobs:
@@ -34,7 +34,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "from vector1a import __version__; print(__version__)"
-          if ($version -ne '1.6.0-alpha119') { throw 'This workflow only publishes alpha119' }
+          if ($version -ne '1.6.0-alpha120') { throw 'This workflow only publishes alpha120' }
       - name: Download hash-locked Windows dependencies
         run: |
           python -m pip download --no-deps --only-binary=:all: --require-hashes -r packaging/windows-py313-requirements.txt --dest wheels
@@ -45,10 +45,10 @@ jobs:
       - name: Smoke-test the extracted normal source entry point without output
         shell: pwsh
         run: |
-          $check = Join-Path $env:RUNNER_TEMP 'alpha119-source-check'
-          Expand-Archive -LiteralPath 'dist/Vector1A-1.6.0-alpha119-source-windows.zip' -DestinationPath $check
-          $entry = Join-Path $check 'Vector1A-1.6.0-alpha119/standalone_entry.py'
-          python -I (Join-Path $check 'Vector1A-1.6.0-alpha119/check_bluetooth_dependencies.py')
+          $check = Join-Path $env:RUNNER_TEMP 'alpha120-source-check'
+          Expand-Archive -LiteralPath 'dist/Vector1A-1.6.0-alpha120-source-windows.zip' -DestinationPath $check
+          $entry = Join-Path $check 'Vector1A-1.6.0-alpha120/standalone_entry.py'
+          python -I (Join-Path $check 'Vector1A-1.6.0-alpha120/check_bluetooth_dependencies.py')
           if ($LASTEXITCODE -ne 0) { throw 'Bundled Bluetooth dependency check failed' }
           python -I $entry --smoke-test
           if ($LASTEXITCODE -ne 0) { throw 'Source entry-point smoke test failed' }
@@ -57,5 +57,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v1.6.0-alpha119 'dist/Vector1A-1.6.0-alpha119-source-windows.zip' 'dist/Vector1A-1.6.0-alpha119-source-windows.zip.sha256' --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title 'Vector 1A — v119: Dark Mode, Unified Conductor, Multi-Sensor Biofeedback & Split-Stroke' --notes-file RELEASE_NOTES_1.6.0-alpha119.md
+          gh release create v1.6.0-alpha120 'dist/Vector1A-1.6.0-alpha120-source-windows.zip' 'dist/Vector1A-1.6.0-alpha120-source-windows.zip.sha256' --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title 'Vector 1A — v120: Dark Mode, Unified Conductor, Multi-Sensor Biofeedback & Split-Stroke' --notes-file RELEASE_NOTES_1.6.0-alpha120.md
           if ($LASTEXITCODE -ne 0) { throw 'Source release creation failed' }

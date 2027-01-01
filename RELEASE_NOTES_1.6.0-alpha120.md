@@ -1,4 +1,4 @@
-# Vector 1A 1.6.0-alpha119
+# Vector 1A 1.6.0-alpha120
 
 **Dark Mode, Unified Conductor, Multi-Sensor Biofeedback, Split-Stroke Cascade & Quest VR HUD** — built on 1.6.0-alpha110.
 
