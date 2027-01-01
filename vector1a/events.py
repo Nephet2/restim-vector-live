@@ -870,6 +870,31 @@ class EventEngine:
         self._load_error = ""
         return loaded
 
+    def load_events_data(
+        self,
+        data: dict[str, Any],
+        *,
+        source_label: str = "Auto-planned",
+        l0_times_s: list[float] | None = None,
+        l0_values: list[float] | None = None,
+    ) -> LoadedEvents:
+        """Load an in-memory events mapping (e.g. from EventPlanner) without a disk file."""
+        if not isinstance(data, dict):
+            raise EventError("Events data root must be a mapping.")
+        if not self.definitions:
+            self.reload_definitions()
+        loaded = expand_user_events(
+            data,
+            self.definitions,
+            l0_times_s=l0_times_s,
+            l0_values=l0_values,
+            warn_missing_l0=False,
+        )
+        loaded.source_path = str(source_label or "Auto-planned")
+        self.loaded = loaded
+        self._load_error = ""
+        return loaded
+
     def clear(self) -> None:
         self.loaded = LoadedEvents()
         self._load_error = ""
@@ -1002,6 +1027,24 @@ class EventEngine:
                 seen.add(step.event_name)
                 names.append(step.event_name)
         return names
+
+    def next_event_in_seconds(self, position_ms: int | None) -> tuple[float | None, str | None]:
+        """Return ``(seconds_until_next, event_name)`` for loaded timeline events (0.0 if active)."""
+        if position_ms is None or not self.loaded.steps:
+            return None, None
+        active = self.active_event_names(position_ms)
+        if active:
+            return 0.0, active[0]
+        best_delta: int | None = None
+        best_name: str | None = None
+        for step in self.loaded.steps:
+            delta = step.start_time_ms - position_ms
+            if delta > 0 and (best_delta is None or delta < best_delta):
+                best_delta = delta
+                best_name = step.event_name
+        if best_delta is None:
+            return None, None
+        return round(best_delta / 1000.0, 1), best_name
 
     def active_trigger_names(self, due_at: float | None) -> list[str]:
         if due_at is None:

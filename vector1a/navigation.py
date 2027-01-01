@@ -50,9 +50,17 @@ def build_navigation(app):
 
     ttk.Separator(controls, orient="vertical").pack(side="left", fill="y", padx=6)
     ttk.Checkbutton(
+        controls, text="Easy Mode", variable=app.simple_mode,
+        command=app._on_simple_mode_changed,
+    ).pack(side="left", padx=(4, 6))
+    ttk.Checkbutton(
         controls, text="Advanced tuning", variable=app.advanced_mode,
         command=app._on_advanced_mode_changed,
-    ).pack(side="left", padx=(4, 8))
+    ).pack(side="left", padx=(0, 6))
+    ttk.Checkbutton(
+        controls, text="Dark Mode", variable=app.dark_mode,
+        command=app._on_dark_mode_changed,
+    ).pack(side="left", padx=(0, 8))
 
     # Right side: Help menu + Tools quick menu + Director status
     ttk.Label(controls, textvariable=app.director_status, width=20, anchor="e", foreground="#4b5563").pack(
@@ -62,6 +70,8 @@ def build_navigation(app):
     help_btn = ttk.Menubutton(controls, text="Help")
     help_menu = tk.Menu(help_btn, tearoff=False)
     help_menu.add_command(label="Quick Setup Guide", command=app.show_setup_guide)
+    help_menu.add_command(label="Copy AI Setup Guide (for Claude / ChatGPT)", command=app.copy_ai_setup_guide)
+    help_menu.add_separator()
     help_menu.add_command(label="Volume & Response", command=app.show_volume_guide)
     help_menu.add_command(label="Pulse Ratios & Lag", command=app.show_pulse_guide)
     help_menu.add_command(label="Motion Controls", command=app.show_motion_guide)
@@ -73,7 +83,8 @@ def build_navigation(app):
     tools_menu = tk.Menu(tools_btn, tearoff=False)
     tools_menu.add_command(label="Handy & VacuGlide (Motion + Intensity)", command=lambda: show_outputs(app))
     tools_menu.add_command(label="Pressure Sensor (Civet)", command=lambda: app.pressure_control.show(app.root, app.stop))
-    tools_menu.add_command(label="Motion Sensor (Pawprints)", command=lambda: app.pawprints.show(app.root))
+    tools_menu.add_command(label="Pawprints Curves (Move / Angle)", command=lambda: app.motion_control.show(app.root, app.stop))
+    tools_menu.add_command(label="ReStim IMU Curves (Hip Thrust)", command=lambda: app.restim_sensors.imu_control.show(app.root, app.stop))
     tools_menu.add_separator()
     tools_menu.add_command(label="Response Curve Editor", command=app.show_parameter_curves)
     tools_menu.add_command(label="Spatial Curve Editor", command=app.show_custom_curves)

@@ -40,6 +40,48 @@ MODE_DESCRIPTIONS = {
 }
 STRENGTH_PRESETS = {"gentle": 25, "medium": 50, "strong": 85}
 
+BIAS_OFF = "Off"
+BIAS_AUTO = "Auto (follow Top Focus)"
+BIAS_TOP = "Top bias"
+BIAS_BOTTOM = "Bottom bias"
+BIAS_MODES = (BIAS_OFF, BIAS_AUTO, BIAS_TOP, BIAS_BOTTOM)
+BIAS_KEYS = {
+    "off": BIAS_OFF,
+    "auto": BIAS_AUTO,
+    "top": BIAS_TOP,
+    "bottom": BIAS_BOTTOM,
+}
+KEY_BY_BIAS = {label: key for key, label in BIAS_KEYS.items()}
+
+
+def normalize_bias_mode(mode: str | None) -> str:
+    return mode if mode in BIAS_MODES else BIAS_OFF
+
+
+def resolve_bias_name(raw) -> str | None:
+    text = str(raw or "").strip().lower()
+    for key, label in BIAS_KEYS.items():
+        if text in (key, label.lower(), f"{key}_bias", f"{key} bias"):
+            return label
+    if text in ("auto_focus", "follow_top_focus", "follow focus"):
+        return BIAS_AUTO
+    if text in ("none", "neutral", "center", "centre", "as_written"):
+        return BIAS_OFF
+    return None
+
+
+def effective_bias_for_focus(bias_mode: str | None, top_focus: str | None) -> str:
+    """Resolve `Auto (follow Top Focus)` to an effective concrete bias (`Off`, `Top bias`, or `Bottom bias`)."""
+    mode = normalize_bias_mode(bias_mode)
+    if mode != BIAS_AUTO:
+        return mode
+    focus = str(top_focus or "").strip().lower()
+    if "glans" in focus:
+        return BIAS_TOP
+    if "root" in focus or "lower shaft" in focus:
+        return BIAS_BOTTOM
+    return BIAS_OFF
+
 
 def resolve_mode_name(raw) -> str | None:
     """Accept an API key ("virtual_inertia") or a label ("Virtual inertia"), any case."""
@@ -90,27 +132,47 @@ class L0Shaper:
     def __init__(self) -> None:
         self.mode = AS_WRITTEN
         self.strength = 0.5
+        self.bias_mode = BIAS_OFF
+        self.bias_strength = 1.0
         self._t: float | None = None
         self._x = 0.5
         self._v = 0.0
         self._dx_hat = 0.0
+        # Live sliding peak/valley envelope for amplitude-preserving Top/Bottom Bias
+        self._env_hi = 0.5
+        self._env_lo = 0.5
+        self._bias_shift = 0.0
 
-    def configure(self, mode: str, strength: float) -> None:
+    def configure(self, mode: str, strength: float,
+                  bias_mode: str | None = None, bias_strength: float | None = None) -> None:
         mode = normalize_mode(mode)
         strength = min(1.0, max(0.0, float(strength)))
         if mode != self.mode:
             self._t = None  # start the new filter from the next real sample, no glide
         self.mode, self.strength = mode, strength
+        if bias_mode is not None:
+            new_bias = normalize_bias_mode(bias_mode)
+            if new_bias != self.bias_mode:
+                self._bias_shift = 0.0
+            self.bias_mode = new_bias
+        if bias_strength is not None:
+            self.bias_strength = min(1.0, max(0.0, float(bias_strength)))
 
     @property
     def active(self) -> bool:
-        return self.mode != AS_WRITTEN and self.strength > 0.0
+        return (self.mode != AS_WRITTEN and self.strength > 0.0) or self.bias_active
+
+    @property
+    def bias_active(self) -> bool:
+        return self.bias_mode != BIAS_OFF and self.bias_strength > 0.0
 
     def reset(self, value: float | None = None, now: float | None = None) -> None:
         if value is None or now is None:
             self._t = None
             return
-        self._t, self._x, self._v, self._dx_hat = float(now), float(value), 0.0, 0.0
+        v = float(value)
+        self._t, self._x, self._v, self._dx_hat = float(now), v, 0.0, 0.0
+        self._env_hi, self._env_lo, self._bias_shift = v, v, 0.0
 
     def nominal_lag_ms(self) -> float:
         """Rough added delay on a steady stroke, for the UI."""
@@ -128,6 +190,7 @@ class L0Shaper:
         now = float(now)
         if not self.active:
             self._t, self._x, self._v = now, value, 0.0
+            self._env_hi, self._env_lo, self._bias_shift = value, value, 0.0
             return value
         if self._t is None or now - self._t > RESET_GAP_SECONDS or now < self._t:
             self.reset(value, now)
@@ -135,15 +198,52 @@ class L0Shaper:
         dt = now - self._t
         self._t = now
         if dt <= 0.0:
-            return self._x
-        if self.mode == SOFT_REVERSALS:
+            return min(1.0, max(0.0, self._x + self._bias_shift))
+        if self.mode == SOFT_REVERSALS and self.strength > 0.0:
             self._spring(value, dt)
-        elif self.mode == VIRTUAL_INERTIA:
+        elif self.mode == VIRTUAL_INERTIA and self.strength > 0.0:
             self._inertia(value, dt)
-        else:
+        elif self.mode == ADAPTIVE and self.strength > 0.0:
             self._one_euro(value, dt)
+        else:
+            self._x, self._v = value, 0.0
         self._x = min(1.0, max(0.0, self._x))
-        return self._x
+        if not self.bias_active:
+            self._bias_shift = 0.0
+            return self._x
+        return self._apply_live_bias(self._x, dt)
+
+    def _apply_live_bias(self, value: float, dt: float) -> float:
+        """Shift partial-amplitude cycles toward top (1.0) or bottom (0.0) while preserving cycle amplitude."""
+        # Fast attack tracks new stroke peaks/valleys immediately so full strokes never clip;
+        # gentle release (~1.6 s) lets the envelope shrink smoothly onto smaller partial strokes.
+        release = 1.0 - math.exp(-dt / 1.6)
+        if value >= self._env_hi:
+            self._env_hi = value
+        else:
+            self._env_hi += (value - self._env_hi) * release
+        if value <= self._env_lo:
+            self._env_lo = value
+        else:
+            self._env_lo += (value - self._env_lo) * release
+        amp = max(0.0, self._env_hi - self._env_lo)
+        # Smooth rest guard: don't snap flat idle holds to 0 or 1
+        rest_w = min(1.0, max(0.0, (amp - 0.03) / 0.06))
+        if self.bias_mode == BIAS_TOP:
+            target_shift = (1.0 - self._env_hi) * self.bias_strength * rest_w
+        else:
+            target_shift = (0.0 - self._env_lo) * self.bias_strength * rest_w
+        # Smooth shift transitions (~0.25 s) while guaranteeing no clipping on sudden full strokes
+        shift_alpha = 1.0 - math.exp(-dt / 0.25)
+        self._bias_shift += (target_shift - self._bias_shift) * shift_alpha
+        out = value + self._bias_shift
+        if out > 1.0:
+            self._bias_shift = 1.0 - value
+            out = 1.0
+        elif out < 0.0:
+            self._bias_shift = -value
+            out = 0.0
+        return out
 
     def _spring(self, target: float, dt: float) -> None:
         """Critically damped follower: rounds a sharp triangle tip into an S-shaped turnaround."""
@@ -285,3 +385,80 @@ def _local_linear_at(times, positions, left, right, t0, half) -> float:
     if abs(det) < 1e-12:
         return swy / sw
     return (swy * swuu - swu * swuy) / det
+
+
+def _interp_envelope(times: list[float], knots: list[tuple[float, float]]) -> list[float]:
+    """Piecewise-linear interpolation of `(time, value)` envelope knots onto `times`."""
+    if not knots:
+        return [0.5] * len(times)
+    out: list[float] = []
+    k = 0
+    m = len(knots)
+    for t in times:
+        while k + 1 < m and knots[k + 1][0] <= t:
+            k += 1
+        if t <= knots[0][0] or m == 1:
+            out.append(knots[0][1])
+        elif k >= m - 1:
+            out.append(knots[-1][1])
+        else:
+            t0, y0 = knots[k]
+            t1, y1 = knots[k + 1]
+            frac = (t - t0) / (t1 - t0) if t1 > t0 else 0.0
+            out.append(y0 + (y1 - y0) * frac)
+    return out
+
+
+def bias_script_positions(
+    times: list[float],
+    positions: list[float],
+    bias_mode: str,
+    strength: float = 1.0,
+) -> list[float]:
+    """Shift partial-amplitude strokes to Top (1.0) or Bottom (0.0) while preserving per-cycle amplitude.
+
+    Full-amplitude strokes (0 <-> 1) remain untouched; partial strokes (e.g. 0.35 <-> 0.65,
+    amplitude 0.30) shift smoothly to 0.70 <-> 1.00 (Top bias) or 0.00 <-> 0.30 (Bottom bias).
+    """
+    mode = normalize_bias_mode(bias_mode)
+    strength = min(1.0, max(0.0, float(strength)))
+    n = len(positions)
+    if mode == BIAS_OFF or strength <= 0.0 or n < 3:
+        return list(positions)
+
+    anchors = sorted(significant_reversals(times, positions, min_swing=0.04))
+    if len(anchors) < 3:
+        return list(positions)
+
+    peaks: list[tuple[float, float]] = []
+    valleys: list[tuple[float, float]] = []
+    for idx_pos, a in enumerate(anchors):
+        y = positions[a]
+        left_y = positions[anchors[idx_pos - 1]] if idx_pos > 0 else None
+        right_y = positions[anchors[idx_pos + 1]] if idx_pos + 1 < len(anchors) else None
+        is_peak = (left_y is None or y >= left_y) and (right_y is None or y >= right_y)
+        is_valley = (left_y is None or y <= left_y) and (right_y is None or y <= right_y)
+        if is_peak and not is_valley:
+            peaks.append((times[a], y))
+        elif is_valley and not is_peak:
+            valleys.append((times[a], y))
+
+    if not peaks or not valleys:
+        return list(positions)
+
+    upper = _interp_envelope(times, peaks)
+    lower = _interp_envelope(times, valleys)
+
+    out: list[float] = []
+    for y, u, lo in zip(positions, upper, lower):
+        # Ensure envelope encloses the point locally
+        u_eff = max(u, y)
+        l_eff = min(lo, y)
+        amp = max(0.0, u_eff - l_eff)
+        rest_w = min(1.0, max(0.0, (amp - 0.03) / 0.06))
+        if mode == BIAS_TOP:
+            shift = (1.0 - u_eff) * strength * rest_w
+        else:
+            shift = (0.0 - l_eff) * strength * rest_w
+        out.append(min(1.0, max(0.0, y + shift)))
+    return out

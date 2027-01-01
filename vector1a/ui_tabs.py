@@ -16,7 +16,7 @@ from .engine import (
 )
 from .envelope import COMPENSATION_MODES
 from .fourphase import ELECTRODE_ORDERS, SPATIAL_MODELS
-from .l0_shaping import SHAPING_MODES
+from .l0_shaping import BIAS_MODES, SHAPING_MODES
 from .motion import numbered_mode_box, prostate_mode_box
 from .motorbunny_panel import show_motorbunny_panel
 from .output_panel import show_outputs
@@ -26,6 +26,8 @@ from .range_bar import RangeBar
 from .response_panel import build_volume_response
 from .sequence_ui import show_sequences
 from .timeline import FunscriptTimeline
+from .conductor_ui import ConductorScoreRibbon
+from .event_planner import DENSITY_CHOICES as EVENT_PLAN_DENSITIES
 from .timing_variation import STYLES as TIMING_STYLES
 from .ui_helpers import ScrollableTab, add_help_badge
 
@@ -43,11 +45,13 @@ def build_tabs(app) -> None:
 
     tab_bar = tk.Frame(workspace, background="#cbd5e1", padx=3, pady=3)
     tab_bar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+    app._tab_bar = tab_bar
 
     notebook = ttk.Notebook(workspace, style="Flat.TNotebook")
     notebook.grid(row=1, column=0, sticky="nsew")
     app.main_notebook = notebook
     app.content = notebook
+    app._workspace_frame = workspace
     app.tabs = {}
     app.tab_scrolls = {}
     app.area_targets = {}
@@ -107,6 +111,130 @@ def build_tabs(app) -> None:
     notebook.select(0)
     sync_tab_styles()
 
+    app._simple_view = build_simple_view(app, workspace)
+    app._simple_view.grid(row=0, column=0, rowspan=2, sticky="nsew")
+    app._simple_view.grid_remove()
+
+
+def build_simple_view(app, parent: tk.Widget) -> ttk.Frame:
+    """Clean, cockpit-free Easy Mode view with a 3-step checklist and 4 essential controls."""
+    outer = ttk.Frame(parent, padding=14)
+    outer.columnconfigure(0, weight=1)
+
+    banner = tk.Frame(outer, background="#eff6ff", padx=12, pady=10, highlightthickness=1, highlightbackground="#bfdbfe")
+    banner.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+    tk.Label(
+        banner,
+        text="Vector 1A — Easy Mode",
+        background="#eff6ff", foreground="#1e3a8a",
+        font=("TkDefaultFont", 12, "bold"),
+    ).pack(anchor="w")
+    tk.Label(
+        banner,
+        text="Just the essentials to get running in under 2 minutes. All advanced tuning tabs stay one click away.",
+        background="#eff6ff", foreground="#1e40af",
+        font=("TkDefaultFont", 9),
+    ).pack(anchor="w", pady=(2, 0))
+
+    # Card 1: 3-Step Quick Start
+    steps = ttk.LabelFrame(outer, text="3-Step Quick Start", padding=12)
+    steps.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+    steps.columnconfigure(2, weight=1)
+
+    # Step 1: Connect ReStim
+    tk.Label(steps, text=" 1 ", background="#1d4ed8", foreground="#ffffff", font=("TkDefaultFont", 9, "bold")).grid(row=0, column=0, padx=(0, 8), pady=5)
+    ttk.Label(steps, text="Connect ReStim:", font=("TkDefaultFont", 9, "bold")).grid(row=0, column=1, sticky="w", padx=(0, 8))
+    s1 = ttk.Frame(steps)
+    s1.grid(row=0, column=2, sticky="ew", pady=5)
+    ttk.Button(s1, text="Connect Primary ReStim", command=app.connect_restim).pack(side="left", padx=(0, 6))
+    ttk.Button(s1, text="Connect Prostate (optional)", command=app.connect_prostate).pack(side="left", padx=(0, 10))
+    ttk.Label(s1, textvariable=app.restim_status, foreground="#334155").pack(side="left")
+
+    # Step 2: Motion Source
+    tk.Label(steps, text=" 2 ", background="#0f766e", foreground="#ffffff", font=("TkDefaultFont", 9, "bold")).grid(row=1, column=0, padx=(0, 8), pady=5)
+    ttk.Label(steps, text="Choose Motion:", font=("TkDefaultFont", 9, "bold")).grid(row=1, column=1, sticky="w", padx=(0, 8))
+    s2 = ttk.Frame(steps)
+    s2.grid(row=1, column=2, sticky="ew", pady=5)
+    ttk.Button(s2, text="Load Funscript…", command=app._timeline_browse).pack(side="left", padx=(0, 6))
+    ttk.Button(s2, text="Start MFP Input", command=app.start_listener).pack(side="left", padx=(0, 10))
+    ttk.Label(s2, textvariable=app.timeline_file_display, foreground="#334155").pack(side="left")
+
+    # Step 3: Start / Stop
+    tk.Label(steps, text=" 3 ", background="#15803d", foreground="#ffffff", font=("TkDefaultFont", 9, "bold")).grid(row=2, column=0, padx=(0, 8), pady=5)
+    ttk.Label(steps, text="Session Control:", font=("TkDefaultFont", 9, "bold")).grid(row=2, column=1, sticky="w", padx=(0, 8))
+    s3 = ttk.Frame(steps)
+    s3.grid(row=2, column=2, sticky="ew", pady=5)
+    ttk.Button(s3, text="Start / Resume", command=app.resume).pack(side="left", padx=(0, 6))
+    ttk.Button(s3, text="Neutral (Pause Feel)", command=app.neutral).pack(side="left", padx=(0, 6))
+    tk.Button(
+        s3, text="STOP ALL", command=app.stop,
+        background="#b91c1c", foreground="#ffffff", activebackground="#991b1b",
+        activeforeground="#ffffff", relief="flat", padx=12, pady=3,
+        font=("TkDefaultFont", 9, "bold"), cursor="hand2",
+    ).pack(side="left", padx=(0, 10))
+
+    # Card 2: Essential Feel Controls (just 4 clean controls)
+    feel = ttk.LabelFrame(outer, text="Essential Feel Controls", padding=12)
+    feel.grid(row=2, column=0, sticky="ew", pady=(0, 12))
+    feel.columnconfigure(1, weight=1)
+
+    ttk.Label(feel, text="Base Volume (0–100%):").grid(row=0, column=0, sticky="w", padx=(0, 10), pady=6)
+    vol_row = ttk.Frame(feel)
+    vol_row.grid(row=0, column=1, sticky="ew", pady=6)
+    vol_scale = ttk.Scale(
+        vol_row, from_=0.0, to=1.0, variable=app.volume,
+        command=lambda _v: app.applier.schedule(),
+    )
+    vol_scale.pack(side="left", fill="x", expand=True, padx=(0, 8))
+    vol_spin = ttk.Spinbox(vol_row, from_=0.0, to=1.0, increment=0.05, textvariable=app.volume, width=6)
+    vol_spin.pack(side="left")
+    app.applier.bind_spinbox(vol_spin)
+
+    ttk.Label(feel, text="Top Focus (4-phase):").grid(row=1, column=0, sticky="w", padx=(0, 10), pady=6)
+    top_box = ttk.Combobox(
+        feel, textvariable=app.director_top_focus,
+        values=app.TOP_FOCUS_PROFILE_NAMES, state="readonly", width=26,
+    )
+    top_box.grid(row=1, column=1, sticky="w", pady=6)
+    app.applier.bind_combobox(top_box)
+
+    ttk.Label(feel, text="Feel / Symphony Mix:").grid(row=2, column=0, sticky="w", padx=(0, 10), pady=6)
+    mix_box = ttk.Combobox(
+        feel, textvariable=app.pulse_symphony_preset,
+        values=tuple(PULSE_SYMPHONY_PRESETS.keys()), state="readonly", width=26,
+    )
+    mix_box.grid(row=2, column=1, sticky="w", pady=6)
+    mix_box.bind("<<ComboboxSelected>>", lambda _e: app._apply_pulse_symphony_preset())
+
+    ttk.Label(feel, text="Stroke Bias:").grid(row=3, column=0, sticky="w", padx=(0, 10), pady=6)
+    bias_box = ttk.Combobox(
+        feel, textvariable=app.l0_bias_mode,
+        values=BIAS_MODES, state="readonly", width=26,
+    )
+    bias_box.grid(row=3, column=1, sticky="w", pady=6)
+    app.applier.bind_combobox(bias_box)
+
+    # Card 3: Optional AI Director & Help
+    footer = ttk.Frame(outer)
+    footer.grid(row=3, column=0, sticky="ew")
+    ttk.Button(
+        footer,
+        text="Copy AI Setup Guide (for Claude / ChatGPT)",
+        command=app.copy_ai_setup_guide,
+    ).pack(side="left", padx=(0, 8))
+    ttk.Button(
+        footer,
+        text="Quick Setup Guide",
+        command=app.show_setup_guide,
+    ).pack(side="left")
+    ttk.Button(
+        footer,
+        text="Open Full Cockpit (All 5 Tabs) →",
+        command=lambda: (app.simple_mode.set(False), app._on_simple_mode_changed()),
+    ).pack(side="right")
+
+    return outer
+
 
 # Primary Spatial and Top Focus shape the E1-E4 electrodes, so they only exist on 4-phase output.
 FOUR_PHASE_ONLY_NOTE = "Primary spatial and Top focus only affect a 4-phase (E1–E4) primary output."
@@ -157,6 +285,23 @@ def build_session_tab(app, body: ttk.Frame) -> None:
               foreground="#6b7280", wraplength=420, justify="left").grid(
         row=7, column=0, columnspan=4, sticky="w", pady=(2, 0)
     )
+    ttk.Separator(mfp, orient="horizontal").grid(row=8, column=0, columnspan=4, sticky="ew", pady=(10, 8))
+    bp_row = ttk.Frame(mfp)
+    bp_row.grid(row=9, column=0, columnspan=4, sticky="w")
+    ttk.Label(bp_row, text="Direct Web / FapTap (Intiface / OSR WS)", font=("TkDefaultFont", 9, "bold")).pack(side="left", padx=(0, 8))
+    ttk.Label(bp_row, text="Port:").pack(side="left")
+    ttk.Spinbox(bp_row, from_=1, to=65535, textvariable=app.buttplug_port, width=6).pack(side="left", padx=(3, 8))
+    ttk.Button(bp_row, text="Start Web Input", command=app.start_buttplug_server).pack(side="left", padx=(0, 5))
+    ttk.Button(bp_row, text="Stop", command=app.stop_buttplug_server).pack(side="left")
+    ttk.Label(mfp, textvariable=app.buttplug_status, foreground="#0f766e", width=1, anchor="w").grid(
+        row=10, column=0, columnspan=4, sticky="ew", pady=(4, 0)
+    )
+    ttk.Label(
+        mfp,
+        text="No MFP needed: click Start Web Input, then on FapTap pick Connect → Intiface (ws://127.0.0.1:12345) "
+             "and select 'Vector 1A'. Tip: set Lookahead to 0–0.2 s and turn off Stroke phase texture for smooth browser sync.",
+        foreground="#6b7280", wraplength=420, justify="left",
+    ).grid(row=11, column=0, columnspan=4, sticky="w", pady=(2, 0))
     mfp.columnconfigure(1, weight=1)
 
     # Card 2: ReStim Outputs
@@ -276,6 +421,29 @@ def build_session_tab(app, body: ttk.Frame) -> None:
     ttk.Label(tl, textvariable=app.timeline_events_status_display, foreground="#4b5563", wraplength=820, justify="left").grid(
         row=7, column=0, columnspan=8, sticky="ew", pady=(2, 0)
     )
+    plan_row = ttk.Frame(tl)
+    plan_row.grid(row=8, column=0, columnspan=8, sticky="ew", pady=(4, 0))
+    ttk.Label(plan_row, text="Auto-plan density").pack(side="left")
+    dens_cb = ttk.Combobox(
+        plan_row, textvariable=app.timeline_auto_plan_density,
+        values=EVENT_PLAN_DENSITIES, state="readonly", width=10,
+    )
+    dens_cb.pack(side="left", padx=(6, 8))
+    dens_cb.bind("<<ComboboxSelected>>", lambda _e: app._save_settings(), add="+")
+    ttk.Button(plan_row, text="Auto-plan events", command=app._auto_plan_timeline_events).pack(side="left", padx=(0, 4))
+    ttk.Button(plan_row, text="Save .events.yml…", command=app._save_planned_events_yaml).pack(side="left", padx=(0, 12))
+    ttk.Checkbutton(
+        plan_row, text="Auto-plan when no .events.yml found",
+        variable=app.timeline_auto_plan_events, command=app._save_settings,
+    ).pack(side="left")
+    ttk.Button(plan_row, text="Conductor guide…", command=app.show_conductor_guide).pack(side="right")
+
+    app.conductor_ribbon = ConductorScoreRibbon(
+        tl,
+        on_seek=app._conductor_ribbon_seek,
+        on_review=app._open_event_plan_review,
+    )
+    app.conductor_ribbon.grid(row=9, column=0, columnspan=8, sticky="ew", pady=(8, 2))
 
     # Card 4: Session Auto-Start & Connected Peripherals
     startup = _card(body, "Session Auto-Start & Ready", 2, 0, columnspan=2)
@@ -313,7 +481,8 @@ def build_session_tab(app, body: ttk.Frame) -> None:
     ttk.Button(periph, text="Pressure Sensor (Civet)…", command=lambda: app.pressure_control.show(app.root, app.stop)).pack(
         side="left", padx=(0, 8)
     )
-    ttk.Button(periph, text="Motion Sensor (Pawprints)…", command=lambda: app.pawprints.show(app.root)).pack(side="left")
+    ttk.Button(periph, text="Pawprints Curves…", command=lambda: app.motion_control.show(app.root, app.stop)).pack(side="left", padx=(0, 6))
+    ttk.Button(periph, text="ReStim IMU Curves…", command=lambda: app.restim_sensors.imu_control.show(app.root, app.stop)).pack(side="left")
 
 
 def build_live_feel_tab(app, body: ttk.Frame) -> None:
@@ -355,7 +524,7 @@ def build_live_feel_tab(app, body: ttk.Frame) -> None:
     trim_spin.pack(side="left", padx=(6, 0))
     app.applier.bind_spinbox(trim_spin)
     ttk.Label(core, textvariable=app.l0_sync_status, foreground="#4b5563").grid(
-        row=4, column=1, columnspan=4, sticky="w", padx=6, pady=(4, 0))
+        row=5, column=1, columnspan=4, sticky="w", padx=6, pady=(4, 0))
     core.columnconfigure(4, weight=1)
 
     # Incoming L0 shaping (alpha100): tames harsh/prickly scripts on the live MFP path.
@@ -389,9 +558,32 @@ def build_live_feel_tab(app, body: ttk.Frame) -> None:
                    ).pack(side="left", padx=(4 if label == "Gentle" else 2, 0))
     ttk.Label(shape_row, textvariable=app.l0_shaping_status, foreground="#4b5563").pack(side="left", padx=10)
 
+    bias_label_row = ttk.Frame(core)
+    bias_label_row.grid(row=3, column=0, sticky="w", pady=(6, 0))
+    ttk.Label(bias_label_row, text="Stroke bias").pack(side="left")
+    add_help_badge(
+        bias_label_row,
+        "Shifts partial-amplitude strokes toward Top (100%) or Bottom (0%) while keeping each "
+        "cycle's original stroke amplitude intact. Full-amplitude strokes (0–100) stay untouched.\n\n"
+        "Example: a 35–65 partial stroke (amplitude 30) becomes 70–100 in Top bias or 0–30 in Bottom bias.",
+    ).pack(side="left")
+    bias_row = ttk.Frame(core)
+    bias_row.grid(row=3, column=1, columnspan=4, sticky="w", padx=6, pady=(6, 0))
+    bias_box = ttk.Combobox(bias_row, textvariable=app.l0_bias_mode, values=BIAS_MODES,
+                            state="readonly", width=22)
+    bias_box.pack(side="left")
+    app.applier.bind_combobox(bias_box)
+    ttk.Label(bias_row, text="Strength %").pack(side="left", padx=(12, 4))
+    bias_strength = ttk.Spinbox(bias_row, from_=0, to=100, increment=10,
+                                textvariable=app.l0_bias_strength_percent, width=5)
+    bias_strength.pack(side="left")
+    app.applier.bind_spinbox(bias_strength)
+    ttk.Label(bias_row, text="Shifts partial strokes to top or bottom while preserving per-cycle amplitude.",
+              foreground="#4b5563").pack(side="left", padx=10)
+
     # 4-phase primary L0 direction (same setting as the Four-Phase Spatial Output card).
     reverse_row = ttk.Frame(core)
-    reverse_row.grid(row=3, column=1, columnspan=4, sticky="w", padx=6, pady=(6, 0))
+    reverse_row.grid(row=4, column=1, columnspan=4, sticky="w", padx=6, pady=(6, 0))
     ttk.Checkbutton(reverse_row, text="Reverse L0 direction (3-phase primary)", variable=app.three_phase_invert,
                     command=lambda: app.applier.commit()).pack(side="left")
     ttk.Checkbutton(reverse_row, text="Reverse L0 direction (4-phase primary)", variable=app.four_phase_invert,
@@ -839,6 +1031,41 @@ def build_signal_spatial_tab(app, body: ttk.Frame) -> None:
     ).pack(side="left", padx=(0, 12))
     ttk.Label(axis_row, textvariable=app.prostate_axis_status, foreground="#4b5563").pack(side="left")
 
+    # Dual-Box Split-Stroke Cascade (0-50% Primary <-> 50-100% Prostate with smooth crossfade)
+    split_row = ttk.Frame(prostate)
+    split_row.grid(row=8, column=0, columnspan=7, sticky="w", pady=(8, 0))
+    ttk.Checkbutton(
+        split_row,
+        text="Split-Stroke Cascade (50–100% Primary ↔ 0–50% Prostate)",
+        variable=app.split_stroke_enabled,
+        command=lambda: app._publish_output_config(),
+    ).pack(side="left", padx=(0, 8))
+    add_help_badge(
+        split_row,
+        "Splits one funscript L0 stroke across two electrically isolated ReStim boxes without hardware "
+        "clock sync (idea: edger477). Upper half (50-100%) drives Primary A->B->C; lower half (0-50%) "
+        "drives Prostate A->B->C->B->A; return drives Primary C->B->A. Idle floor=1.00 keeps both "
+        "volumes steady with zero snapping (lower Idle floor gently ducks the waiting box).",
+    ).pack(side="left", padx=(0, 10))
+    ttk.Label(split_row, text="Split:").pack(side="left")
+    sp_pt = ttk.Spinbox(split_row, from_=0.20, to=0.80, increment=0.05, textvariable=app.split_stroke_point, width=5)
+    sp_pt.pack(side="left", padx=(3, 8))
+    ttk.Label(split_row, text="Crossfade:").pack(side="left")
+    sp_cf = ttk.Spinbox(split_row, from_=0.00, to=0.40, increment=0.02, textvariable=app.split_stroke_crossfade, width=5)
+    sp_cf.pack(side="left", padx=(3, 8))
+    ttk.Label(split_row, text="Idle floor:").pack(side="left")
+    sp_fl = ttk.Spinbox(split_row, from_=0.00, to=1.00, increment=0.05, textvariable=app.split_stroke_idle_floor, width=5)
+    sp_fl.pack(side="left", padx=(3, 8))
+    ttk.Checkbutton(
+        split_row,
+        text="Swap halves (Primary 0–50%)",
+        variable=app.split_stroke_invert,
+        command=lambda: app._publish_output_config(),
+    ).pack(side="left")
+    for w in (sp_pt, sp_cf, sp_fl):
+        w.bind("<FocusOut>", lambda _e: app._publish_output_config(), add="+")
+        w.bind("<Return>", lambda _e: app._publish_output_config(), add="+")
+
     # 4. Advanced Tuning Section (toggled by top-bar "Advanced tuning" checkbox!)
     adv_notice = ttk.Label(
         body,
@@ -1252,7 +1479,7 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
     ttk.Checkbutton(
         dir_card, text="Auto reserve event volume headroom",
         variable=app.event_volume_headroom_auto,
-        command=lambda: (app._refresh_output_config(), app._save_settings()),
+        command=lambda: (app._publish_output_config(), app._save_settings()),
     ).grid(row=1, column=2, columnspan=2, sticky="w", padx=(8, 0), pady=(6, 0))
     ttk.Button(dir_card, text="Save Director settings", command=app._save_settings).grid(row=1, column=4, sticky="e", pady=(6, 0))
 
@@ -1443,6 +1670,12 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
         variable=app.activity_rules_enabled,
         command=app._activity_rules_changed,
     ).pack(side="left")
+    ttk.Checkbutton(
+        act_top,
+        text="Allow with Gwendolyn (co-pilot)",
+        variable=app.activity_rules_allow_with_director,
+        command=app._activity_rules_changed,
+    ).pack(side="left", padx=(12, 0))
     ttk.Label(act_top, text="Min hold (s):").pack(side="left", padx=(14, 4))
     hold_sp = ttk.Spinbox(
         act_top, from_=3, to=120, increment=1,
@@ -1452,6 +1685,22 @@ def build_automation_tab(app, body: ttk.Frame) -> None:
     hold_sp.pack(side="left")
     ttk.Button(act_top, text="Edit rules…", command=app._open_activity_rules_editor).pack(side="left", padx=(12, 4))
     ttk.Button(act_top, text="Reset defaults", command=app._reset_activity_rules).pack(side="left")
+    ttk.Button(act_top, text="Conductor guide…", command=app.show_conductor_guide).pack(side="right")
+    act_stale = ttk.Frame(act_card)
+    act_stale.pack(fill="x", pady=(6, 0))
+    ttk.Checkbutton(
+        act_stale,
+        text="Auto switch to next preset if no sustained scene change for",
+        variable=app.activity_rules_stale_rotate_enabled,
+        command=app._activity_rules_changed,
+    ).pack(side="left")
+    stale_sp = ttk.Spinbox(
+        act_stale, from_=15, to=900, increment=15,
+        textvariable=app.activity_rules_stale_rotate_seconds, width=6,
+        command=app._activity_rules_changed,
+    )
+    stale_sp.pack(side="left", padx=(6, 4))
+    ttk.Label(act_stale, text="seconds").pack(side="left")
     ttk.Label(
         act_card, textvariable=app.activity_rules_status,
         font=("TkDefaultFont", 9, "bold"), foreground="#1f2937",

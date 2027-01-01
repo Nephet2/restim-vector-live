@@ -1,0 +1,137 @@
+{
+  "lower": 21.0,
+  "upper": 22.0,
+  "reduction": 20.0,
+  "response": 0.25,
+  "recovery": 2.0,
+  "stroke_reduction": 50.0,
+  "stroke_response": 0.5,
+  "stroke_recovery": 2.0,
+  "stroke_mode": "curve",
+  "civ_low": 21.0,
+  "civ_high": 23.0,
+  "stroke_average": 0.5,
+  "stroke_hold": 10.0,
+  "stroke_deadband": 3.0,
+  "stroke_min": 0.0,
+  "stroke_track": 0.0,
+  "stroke_curve": {
+    "points": [
+      [
+        0,
+        100
+      ],
+      [
+        100,
+        0
+      ]
+    ],
+    "interpolation": "smooth"
+  },
+  "volume_mode": "curve",
+  "vol_civ_low": 10.0,
+  "vol_civ_high": 20.0,
+  "vol_average": 0.5,
+  "vol_hold": 2.0,
+  "vol_recovery": 2.0,
+  "vol_deadband": 3.0,
+  "vol_min": 0.0,
+  "vol_track": 0.0,
+  "vol_curve": {
+    "points": [
+      [
+        0,
+        80
+      ],
+      [
+        100,
+        80
+      ]
+    ],
+    "interpolation": "linear"
+  },
+  "prostate_vol_curve": {
+    "points": [
+      [
+        0,
+        75
+      ],
+      [
+        50,
+        92
+      ],
+      [
+        100,
+        98
+      ]
+    ],
+    "interpolation": "smooth"
+  },
+  "glide_civ_low": 21.0,
+  "glide_civ_high": 23.0,
+  "glide_average": 0.5,
+  "glide_hold": 5.0,
+  "glide_recovery": 2.0,
+  "glide_deadband": 3.0,
+  "glide_min": 0.0,
+  "glide_track": 0.0,
+  "glide_curve": {
+    "points": [
+      [
+        0,
+        100
+      ],
+      [
+        100,
+        0
+      ]
+    ],
+    "interpolation": "smooth"
+  },
+  "mb_speed_civ_low": 21.0,
+  "mb_speed_civ_high": 23.0,
+  "mb_speed_average": 0.5,
+  "mb_speed_hold": 3.0,
+  "mb_speed_recovery": 5.0,
+  "mb_speed_deadband": 3.0,
+  "mb_speed_min": 0.0,
+  "mb_speed_track": 0.0,
+  "mb_speed_curve": {
+    "points": [
+      [
+        0,
+        0
+      ],
+      [
+        100,
+        100
+      ]
+    ],
+    "interpolation": "smooth"
+  },
+  "mb_twirl_civ_low": 21.0,
+  "mb_twirl_civ_high": 23.0,
+  "mb_twirl_average": 0.5,
+  "mb_twirl_hold": 3.0,
+  "mb_twirl_recovery": 5.0,
+  "mb_twirl_deadband": 3.0,
+  "mb_twirl_min": 0.0,
+  "mb_twirl_track": 0.0,
+  "mb_twirl_curve": {
+    "points": [
+      [
+        0,
+        0
+      ],
+      [
+        100,
+        100
+      ]
+    ],
+    "interpolation": "smooth"
+  },
+  "motion_mode": "neutral",
+  "auto_civet_mode": false,
+  "auto_civet_denial_arc": true,
+  "last_tab": 0
+}

@@ -287,3 +287,51 @@ def test_page_uses_buttons_and_flags_four_phase_controls():
 def test_primary_spatial_reachable_from_tablet():
     g = _guard()
     assert g.authorize(address=LAN, method="POST", path="/v1/semantic/primary-spatial", pin="4821", now=1) is None
+
+
+def test_remote_page_includes_live_cockpit_and_conductor_ribbon():
+    from vector1a.remote_page import REMOTE_PAGE_HTML as html
+    for elem_id in ("modeBtn", "conductorCard", "condStage", "condRule", "condNext",
+                    "condCanvas", "cockpitSofter", "cockpitStronger", "cockpitSkip"):
+        assert f'id="{elem_id}"' in html
+
+
+def test_conductor_remote_state_reports_stage_segments_and_events():
+    from vector1a.event_planner import ArcSegment, EventPlan, PlannedEvent
+
+    class _StubTimeline:
+        loaded = True
+        def position_seconds(self):
+            return 195.0
+
+    class _StubRules:
+        def status_dict(self):
+            return {"active_rule": "Deep Thrust"}
+
+    class _StubApp:
+        def __init__(self):
+            self.timeline = _StubTimeline()
+            self.activity_rules_engine = _StubRules()
+            self.activity_rules_enabled = _Var(True)
+            self._event_plan = EventPlan(
+                duration_s=300.0,
+                density="Balanced",
+                segments=[
+                    ArcSegment(0.0, 120.0, "calm", "slow", "upper tease", 0.2),
+                    ArcSegment(120.0, 240.0, "peak", "fast", "full depth", 0.9),
+                    ArcSegment(240.0, 300.0, "rest", "resting", "mid rhythm", 0.1),
+                ],
+                events=[
+                    PlannedEvent(190_000, "mcb_throb", 14_000, "peak", "Peak swell"),
+                ],
+                arc_summary="calm -> peak -> rest",
+            )
+
+    payload = VectorApp._conductor_remote_state(_StubApp())
+    assert payload["stage"] == "peak_swell"
+    assert payload["active_rule"] == "Deep Thrust"
+    assert payload["activity_rules_enabled"] is True
+    assert payload["position_seconds"] == 195.0
+    assert payload["duration_seconds"] == 300.0
+    assert len(payload["segments"]) == 3
+    assert payload["planned_events"] == [{"t": 190.0, "d": 14.0, "n": "mcb_throb", "p": "peak"}]

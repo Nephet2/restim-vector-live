@@ -31,6 +31,9 @@ from .output_ranges import match_volume_response
 from .pressure_control import PressureControl
 from .pawprints_motion import PawprintsControl
 from .motion_control import CombinedControl, MotionControl, PawprintsDrive
+from .restim_sensors import RestimSensorsHub
+from .movement_conductor import MovementConductor
+from .buttplug_server import ButtplugWebSocketServer
 from .custom_spatial import CurveEditor, make_preset, validate_curves, evaluate_curves, validate_profile, validated_profiles
 from .howl_conversion import LiveConversion, positional as howl_positional
 from .events import AXIS_AUTHORED, EventEngine, EventError, load_director_event_policy
@@ -61,9 +64,11 @@ from .settings import load_settings, save_settings, settings_path
 from .controller import (A, B, X, Y, START, LEFT_SHOULDER, RIGHT_SHOULDER, DPAD_UP, DPAD_DOWN,
                          DPAD_LEFT, DPAD_RIGHT, XInputController, controller_snapshot)
 from .variety import fit_range_for_travel, rolling_offset, rolling_value
-from .l0_shaping import (AS_WRITTEN, KEY_BY_MODE as SHAPING_KEY_BY_MODE, MODE_DESCRIPTIONS as SHAPING_DESCRIPTIONS,
-                         SHAPING_MODES, STRENGTH_PRESETS as SHAPING_STRENGTH_PRESETS,
-                         normalize_mode as normalize_shaping_mode, resolve_mode_name as resolve_shaping_mode)
+from .l0_shaping import (AS_WRITTEN, BIAS_AUTO, BIAS_MODES, BIAS_OFF, KEY_BY_BIAS, KEY_BY_MODE as SHAPING_KEY_BY_MODE,
+                         MODE_DESCRIPTIONS as SHAPING_DESCRIPTIONS, SHAPING_MODES,
+                         STRENGTH_PRESETS as SHAPING_STRENGTH_PRESETS,
+                         effective_bias_for_focus, normalize_bias_mode, normalize_mode as normalize_shaping_mode,
+                         resolve_bias_name, resolve_mode_name as resolve_shaping_mode)
 from .director import DirectorBridge, DirectorServer, new_remote_pin
 from .vacuglide import VacuGlideOutput
 from .handy import HandyOutput
@@ -86,6 +91,8 @@ from .activity_rules import (
 )
 from .timeline import FunscriptTimeline
 from .media_clock import find_matching_events_file
+from .conductor_ui import EventPlanReviewDialog
+from .event_planner import DENSITY_CHOICES as EVENT_PLAN_DENSITIES, EventPlan, plan_funscript_events
 from .direct_player import DEOVR, DirectPlayerInput, HERESPHERE, MFP
 from .passage import PassageController, PassagePlan
 from .passage_ui import add_passage_controls
@@ -242,6 +249,7 @@ class VectorApp:
     PRIMARY_SPATIAL_NAMES = {
         "top_moving_focus": "Top — Moving Focus",
         "top_depth_spread": "Top — Depth Spread",
+        "top_split_stroke_cascade": "Top — Split-Stroke Cascade",
         "top_howl_positional": "Top — Howl Positional",
         "top_howl_dynamic": "Top — Howl Dynamic",
         "top_custom": "Top - Custom curves",
@@ -338,13 +346,19 @@ class VectorApp:
         "howl_width", "howl_pan", "howl_boost", "howl_sigma", "howl_pulse", "howl_thump", "howl_freq_min", "howl_freq_max", "howl_balance_a", "howl_balance_b", "howl_scaling", "howl_position_strength", "match_spatial_intensity",
         "mfp_host", "mfp_port", "restim_host", "restim_port", "prostate_host", "prostate_port",
         "prostate_harmony_style",
+        "split_stroke_enabled", "split_stroke_point", "split_stroke_crossfade", "split_stroke_invert", "split_stroke_idle_floor",
         "timeline_media_host", "timeline_vlc_port", "timeline_vlc_password", "timeline_mpc_port",
         "direct_mpc_host", "direct_mpc_port", "direct_here_host", "direct_here_port",
         "direct_deovr_host", "direct_deovr_port",
         "timeline_script_libraries", "timeline_auto_load_script", "timeline_clock_source", "timeline_interpolation",
         "timeline_events_enabled", "timeline_auto_load_events", "mfp_lookahead_axis",
-        "activity_rules_enabled", "activity_rules_min_hold",
-        "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent", "l0_sync_trim_ms",
+        "timeline_auto_plan_events", "timeline_auto_plan_density",
+        "activity_rules_enabled", "activity_rules_min_hold", "activity_rules_allow_with_director",
+        "activity_rules_stale_rotate_enabled", "activity_rules_stale_rotate_seconds",
+        "simple_mode",
+        "dark_mode",
+        "timeline_script_smoothing_percent", "l0_shaping_mode", "l0_shaping_strength_percent",
+        "l0_bias_mode", "l0_bias_strength_percent", "l0_sync_trim_ms",
         "four_phase_host", "four_phase_port",
         "auto_start_mfp", "auto_start_restim", "auto_start_prostate",
         "director_enabled", "director_host", "director_port", "director_events_enabled",
@@ -410,6 +424,8 @@ class VectorApp:
         root.title(f"Vector 1A {__version__}")
         root.geometry("1220x840")
         root.minsize(980, 720)
+        self.simple_mode = tk.BooleanVar(value=False)
+        self.dark_mode = tk.BooleanVar(value=False)
         self.advanced_mode = tk.BooleanVar(value=False)
         self.validation_status = tk.StringVar(value="")
         self._help_window = None
@@ -420,6 +436,8 @@ class VectorApp:
         self.prostate_status = tk.StringVar(value="Disconnected")
         self.mfp_host = tk.StringVar(value="127.0.0.1")
         self.mfp_port = tk.IntVar(value=12345)
+        self.buttplug_port = tk.IntVar(value=12345)
+        self.buttplug_status = tk.StringVar(value="Stopped (ready for FapTap / Intiface / OSR WS)")
         self.restim_host = tk.StringVar(value="127.0.0.1")
         self.restim_port = tk.IntVar(value=12346)
         self.prostate_host = tk.StringVar(value="127.0.0.1")
@@ -553,6 +571,11 @@ class VectorApp:
         self.prostate_axis_fallback_to_l0 = tk.BooleanVar(value=True)
         self.prostate_axis_status = tk.StringVar(value="Shared L0")
         self.prostate_harmony_style = tk.StringVar(value=DEFAULT_HARMONY_LABEL)
+        self.split_stroke_enabled = tk.BooleanVar(value=False)
+        self.split_stroke_point = tk.DoubleVar(value=0.50)
+        self.split_stroke_crossfade = tk.DoubleVar(value=0.16)
+        self.split_stroke_invert = tk.BooleanVar(value=False)
+        self.split_stroke_idle_floor = tk.DoubleVar(value=1.00)
         self.four_phase_return_depth = tk.DoubleVar(value=0.30)
         self.four_phase_invert = tk.BooleanVar(value=False)
         self.four_phase_volume_ceiling = tk.DoubleVar(value=0.85)
@@ -769,7 +792,21 @@ class VectorApp:
         # 2026-12-04: Pawprints movement curves; outputs get Civet x Pawprints (factors multiply).
         self.motion_control = MotionControl(PawprintsDrive(self.pawprints))
         self.pawprints.open_curves = lambda: self.motion_control.show(self.root, self.stop)
-        self.output_control = CombinedControl(self.pressure_control, self.motion_control)
+        self.restim_sensors = RestimSensorsHub()
+        self.restim_sensors.connect_all()
+        self.movement_conductor = MovementConductor(self.motion_control, self.pressure_control, self.restim_sensors)
+        self.motion_control.conductor = self.movement_conductor
+        self.restim_sensors.imu_control.conductor = self.movement_conductor
+        self.buttplug_server = ButtplugWebSocketServer(
+            on_l0=lambda pos, dur: self._receive_l0(pos, interval_ms=dur),
+            on_status=lambda msg: self._status_updates.put((self.buttplug_status, msg)),
+        )
+        self.output_control = CombinedControl(
+            self.pressure_control,
+            self.motion_control,
+            self.restim_sensors.imu_control,
+            self.restim_sensors.as5311_control,
+        )
         self._pressure_fault_seen = False
         self.restim.pressure_control = self.output_control
         self.prostate_restim.pressure_control = self.output_control
@@ -798,6 +835,9 @@ class VectorApp:
         self.activity_rules_engine = ActivityRuleEngine()
         self.activity_rules_enabled = tk.BooleanVar(value=False)
         self.activity_rules_min_hold = tk.DoubleVar(value=12.0)
+        self.activity_rules_allow_with_director = tk.BooleanVar(value=True)
+        self.activity_rules_stale_rotate_enabled = tk.BooleanVar(value=False)
+        self.activity_rules_stale_rotate_seconds = tk.DoubleVar(value=120.0)
         self.activity_rules_status = tk.StringVar(value="Auto-switch off")
         self.activity_rules_metrics = tk.StringVar(value="Waiting for motion…")
         self._applying_activity_rule = False
@@ -821,6 +861,8 @@ class VectorApp:
         self.timeline_script_smoothing_percent = tk.IntVar(value=0)
         self.l0_shaping_mode = tk.StringVar(value=AS_WRITTEN)
         self.l0_shaping_strength_percent = tk.IntVar(value=50)
+        self.l0_bias_mode = tk.StringVar(value=BIAS_OFF)
+        self.l0_bias_strength_percent = tk.IntVar(value=100)
         # Sync trim (alpha103): added to the look-ahead delay; + = strokes later vs the video.
         self.l0_sync_trim_ms = tk.IntVar(value=0)
         self.l0_sync_status = tk.StringVar(value="")
@@ -834,9 +876,16 @@ class VectorApp:
         self.timeline_auto_load_script = tk.BooleanVar(value=True)
         self.timeline_events_enabled = tk.BooleanVar(value=True)
         self.timeline_auto_load_events = tk.BooleanVar(value=True)
+        self.timeline_auto_plan_events = tk.BooleanVar(value=False)
+        self.timeline_auto_plan_density = tk.StringVar(value="Balanced")
         self.timeline_events_file_display = tk.StringVar(value="None loaded")
         self.timeline_events_status_display = tk.StringVar(value="Events: no file loaded")
         self._last_auto_events_media: str | None = None
+        self._last_auto_events_key: tuple[str, str] | None = None
+        self._event_plan: EventPlan | None = None
+        self._last_arc_script_file: str | None = None
+        self.conductor_ribbon = None
+        self._event_review_dialog: EventPlanReviewDialog | None = None
         self._four_phase_last_l0 = 0.5
         self._four_phase_direction = 1
         self._outgoing_volume_lock = threading.Lock()
@@ -904,6 +953,8 @@ class VectorApp:
         self.root.after(350, self._auto_start_session)
         self.root.after(450, self._auto_start_director)
         if self._first_run:
+            self.simple_mode.set(True)
+            self._on_simple_mode_changed(save=False)
             self.root.after(500, self.show_setup_guide)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -927,6 +978,9 @@ class VectorApp:
         except tk.TclError:
             return
         self._output_config = snapshot
+        if hasattr(self, "input_pipeline") and hasattr(self, "l0_bias_mode"):
+            if self.l0_bias_mode.get() == BIAS_AUTO:
+                self._apply_l0_shaping()
 
     def _update_output_axes(self, *_args) -> None:
         disabled = {axis for axis, variable in (
@@ -948,6 +1002,56 @@ class VectorApp:
         if banner is not None and banner.winfo_ismapped():
             banner.grid_remove()
 
+    def _on_simple_mode_changed(self, *, save: bool = True) -> None:
+        simple = getattr(self, "_simple_view", None)
+        tab_bar = getattr(self, "_tab_bar", None)
+        nb = getattr(self, "main_notebook", None)
+        if simple is None or tab_bar is None or nb is None:
+            return
+        if self.simple_mode.get():
+            tab_bar.grid_remove()
+            nb.grid_remove()
+            simple.grid()
+        else:
+            simple.grid_remove()
+            tab_bar.grid()
+            nb.grid()
+        if save:
+            self._save_settings()
+
+    def _on_dark_mode_changed(self, *, save: bool = True) -> None:
+        from .dark_mode import apply_theme
+        apply_theme(self.root, bool(self.dark_mode.get()))
+        if save:
+            self._save_settings()
+
+    def copy_ai_setup_guide(self) -> None:
+        guide = (
+            "I am setting up Vector 1A (a real-time motion-to-ReStim engine) and optionally "
+            "Gwendolyn Direct (a local AI Director). Please walk me through setup step by step.\n\n"
+            "Architecture & Default Ports:\n"
+            "1. ReStim (Primary output): WebSocket on ws://127.0.0.1:12346 (enable T-Code / WebSocket in ReStim).\n"
+            "   Optional Prostate/Secondary ReStim: ws://127.0.0.1:12347.\n"
+            "2. Motion Input (pick ONE):\n"
+            "   - Direct Funscript: Click 'Load Funscript...' in Vector 1A (syncs automatically with VLC/MPC-HC/MPV).\n"
+            "   - OR MultiFunPlayer (MFP): Send L0 over UDP to 127.0.0.1:12345 (Vector's 'Start MFP Input').\n"
+            "3. Vector 1A Director API (for Gwendolyn Direct): http://127.0.0.1:11436 (enabled by default).\n"
+            "4. Optional Gwendolyn Direct: Connects to Vector at http://127.0.0.1:11436 and a local OpenAI-compatible "
+            "LLM (Ollama / LM Studio / llama.cpp). Start with Easy Mode in Vector 1A.\n\n"
+            "Ask me what hardware I have (ReStim box, video player, GPU/VRAM) and guide me one step at a time."
+        )
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(guide)
+            self.root.update_idletasks()
+            messagebox.showinfo(
+                "AI Setup Guide Copied",
+                "Copied the Vector 1A + Gwendolyn setup context to your clipboard.\n\n"
+                "Paste it into Claude, ChatGPT, or Gemini and ask it to walk you through setup step by step!",
+            )
+        except Exception:
+            pass
+
     def _on_advanced_mode_changed(self) -> None:
         adv = getattr(self, "_advanced_frame", None)
         notice = getattr(self, "_advanced_notice", None)
@@ -965,6 +1069,9 @@ class VectorApp:
         target = getattr(self, "area_targets", {}).get(title)
         if target is None:
             return
+        if self.simple_mode.get():
+            self.simple_mode.set(False)
+            self._on_simple_mode_changed(save=False)
         tab_key, widget = target
         if tab_key == "signal" and title in ("Rolling Variety", "Script modifiers") and not self.advanced_mode.get():
             self.advanced_mode.set(True)
@@ -1140,6 +1247,37 @@ class VectorApp:
                 "Shifts the whole channel in time (−500 to +500 ms within look-ahead).\n"
                 "Positive (+ ms) delays a section's entrance; negative (− ms) anticipates ahead."
             )),
+            ("Unified Conductor", (
+                "UNIFIED CONDUCTOR — PLAY YOUR FUNSCRIPT WITH AN ORCHESTRATED TWIST\n\n"
+                "The Unified Conductor coordinates two standalone Vector features (no AI Director\n"
+                "required!) so your usual funscripts automatically evolve in feel, spatial focus,\n"
+                "and accent events across the whole video:\n\n"
+                "1. Whole-Script Event Auto-Planner (Session & Connections → Funscript & Media Player Sync)\n"
+                "• Load a .funscript (or let Auto-load matching funscript load it from VLC/MPC/MPV).\n"
+                "• Pick a density (Sparse / Balanced / Active) and click 'Auto-plan events' — or tick\n"
+                "  'Auto-plan when no .events.yml found' to plan automatically on every new video.\n"
+                "• Tick 'Enable timeline events' so the planned events play live on the media clock.\n"
+                "• Vector analyzes the full script in <0.5 s and places well-spaced Custom Events\n"
+                "  (breath, heartbeat, caress, mcb_intensity_build, mcb_throb, shiver, tap_tap) at\n"
+                "  calm stretches, builds, post-pause resumptions, and peaks.\n"
+                "• Hand-authored .events.yml files are never overwritten. Click 'Save .events.yml…'\n"
+                "  to export an auto-plan if you want to edit it in Edger's Event Builder.\n\n"
+                "2. Activity Auto-Switch (Automation & Input → Activity Auto-Switch)\n"
+                "• Tick 'Enable automatic Semantic Profile switching'.\n"
+                "• Vector tracks p10–p90 Amplitude %, Center %, Travel Speed (/s), Dwell %, and\n"
+                "  script-normalized Energy band to switch Primary Spatial (Moving focus ↔ Depth\n"
+                "  spread), Secondary Spatial (Bottom Sweep ↔ Prostate Focus), Texture (Smooth ↔\n"
+                "  Rough), Symphony Mix, Prostate Harmony, and optional one-shot Entry Effects.\n"
+                "• With a loaded funscript or v107's 60 s SLR lookahead (A1), switches are confirmed\n"
+                "  ahead in the future buffer and land right on the scene boundary.\n"
+                "• Click 'Edit rules…' to customize thresholds, reorder rules, or add your own.\n"
+                "  Any manual profile change pauses auto-switching for 120 s.\n\n"
+                "3. Optional AI Director / Gwendolyn Co-Pilot\n"
+                "• Standalone users need nothing else. If you also run an AI Director (e.g. Gwendolyn),\n"
+                "  leave 'Allow with Gwendolyn (co-pilot)' ticked: Vector exposes plain-English cues\n"
+                "  and conductor timing on /v1/state (orchestra, timeline_events, activity_rules)\n"
+                "  so narration and ±15% level moves harmonize with your funscript instead of clashing."
+            )),
         ]
         if self._help_window is not None and self._help_window.window.winfo_exists():
             self._help_window.focus_tab(tab_index)
@@ -1161,12 +1299,18 @@ class VectorApp:
     def show_pulse_guide(self) -> None:
         self._open_help_tab(4)
 
+    def show_conductor_guide(self) -> None:
+        self._open_help_tab(5)
+
     def _build(self) -> None:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
         build_navigation(self)
         build_tabs(self)
         self._on_advanced_mode_changed()
+        self._on_simple_mode_changed(save=False)
+        if self.dark_mode.get():
+            self._on_dark_mode_changed(save=False)
 
     def _set_mfp_status(self, text: str) -> None:
         self._record_connection_event("MFP", text)
@@ -1456,9 +1600,25 @@ class VectorApp:
 
     def start_listener(self) -> None:
         try:
-            self.listener.start(self.mfp_host.get().strip(), self.mfp_port.get())
+            port = int(self.mfp_port.get())
+            if hasattr(self, "buttplug_server") and self.buttplug_server.running and self.buttplug_server.port == port:
+                self.buttplug_server.stop()
+            self.listener.start(self.mfp_host.get().strip(), port)
         except Exception as exc:
             messagebox.showerror("MFP listener", str(exc))
+
+    def start_buttplug_server(self) -> None:
+        try:
+            port = int(self.buttplug_port.get())
+            if port == int(self.mfp_port.get()):
+                self.listener.stop()
+            self.buttplug_server.start(self.mfp_host.get().strip() or "127.0.0.1", port)
+        except Exception as exc:
+            messagebox.showerror("FapTap / Intiface WS", str(exc))
+
+    def stop_buttplug_server(self) -> None:
+        if hasattr(self, "buttplug_server"):
+            self.buttplug_server.stop()
 
     def _validate_output_destinations(self, *, interactive: bool = True) -> bool:
         # Snapshot UI values on the caller/Tk thread; validation does no I/O.
@@ -2385,6 +2545,8 @@ class VectorApp:
             "pressure_control": self.pressure_control.snapshot(),
             "pawprints": self.pawprints.snapshot() if hasattr(self, "pawprints") else None,
             "motion_control": self.motion_control.snapshot() if hasattr(self, "motion_control") else None,
+            "restim_sensors": self.restim_sensors.snapshot() if hasattr(self, "restim_sensors") else None,
+            "movement_conductor": self.movement_conductor.tick() if hasattr(self, "movement_conductor") else None,
             "vacuglide": self.vacuglide_control.director_state(),
             "running": control["engine_state"] == "Running" and control["output_enabled"],
             "engine_state": control["engine_state"],
@@ -2434,7 +2596,13 @@ class VectorApp:
             },
             "future": self.engine.director_forecast(),
             "timeline": self._timeline_or_lookahead_snapshot(),
-            "activity_rules": self.activity_rules_engine.status_dict(),
+            "timeline_events": self._timeline_events_state(),
+            "activity_rules": self._activity_rules_state_for_director(),
+            "orchestra": (
+                self._event_plan.orchestra_cue(self.timeline.position_seconds())
+                if getattr(self, "_event_plan", None) is not None
+                else {"available": False}
+            ),
             "custom_events": self._director_event_state(),
             "semantic": {
                 "texture": self._active_director_profile("texture"),
@@ -2452,6 +2620,13 @@ class VectorApp:
                 "bottom_focus": self.director_bottom_focus.get(),
                 "symphony_mix": self._active_director_profile("symphony_mix"),
                 "prostate_harmony": resolve_harmony(self.prostate_harmony_style.get()).label,
+                "split_stroke": {
+                    "enabled": bool(self.split_stroke_enabled.get()),
+                    "split": round(float(self.split_stroke_point.get()), 2),
+                    "crossfade": round(float(self.split_stroke_crossfade.get()), 2),
+                    "invert_boxes": bool(self.split_stroke_invert.get()),
+                    "idle_floor": round(float(self.split_stroke_idle_floor.get()), 2),
+                },
                 "l0_shaping": self._l0_shaping_state(),
                 "l0_sync": self._l0_sync_state(),
                 "anatomy_map": {
@@ -2577,6 +2752,7 @@ class VectorApp:
         pos_s = self.timeline.position_seconds()
         media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
         source = self.event_engine.loaded.source_path or ""
+        next_s, next_name = self.event_engine.next_event_in_seconds(media_ms)
         return {
             "enabled": bool(self.timeline_events_enabled.get()),
             "loaded": bool(source),
@@ -2584,6 +2760,8 @@ class VectorApp:
             "event_count": self.event_engine.event_count,
             "step_count": self.event_engine.step_count,
             "active": self.event_engine.active_event_names(media_ms),
+            "next_event_in_seconds": next_s,
+            "next_event_name": next_name,
         }
 
     def _set_timeline_events(self, body: dict) -> tuple[int, dict]:
@@ -2596,7 +2774,7 @@ class VectorApp:
         else:
             return 400, {"ok": False, "error": "enabled must be a boolean or on/off"}
         self.timeline_events_enabled.set(val)
-        self._refresh_output_config()
+        self._publish_output_config()
         self._save_settings()
         return 200, {"ok": True, "timeline_events": self._timeline_events_state()}
 
@@ -2726,9 +2904,29 @@ class VectorApp:
                 keep.append(held)
         self._held_effects = keep
 
+    def _activity_rules_state_for_director(self) -> dict:
+        state = self.activity_rules_engine.status_dict()
+        state["enabled"] = bool(self.activity_rules_enabled.get())
+        plan = getattr(self, "_event_plan", None)
+        if plan is not None:
+            arc_cue = plan.narration_arc_cue(self.timeline.position_seconds())
+            if arc_cue:
+                base = str(state.get("narration_cue") or "").strip()
+                state["narration_cue"] = f"{base} {arc_cue}".strip() if base else arc_cue
+        return state
+
     def _timeline_or_lookahead_snapshot(self) -> dict:
         """A locked funscript wins; otherwise a verified MFP lookahead axis stands in (v107)."""
         snap = self.timeline.snapshot()
+        plan = getattr(self, "_event_plan", None)
+        if snap.get("loaded") and plan is not None:
+            snap = {
+                **snap,
+                "script_analysis": plan.script_analysis(
+                    snap.get("position_seconds"),
+                    clock_basis=str(snap.get("clock_source") or "timeline"),
+                ),
+            }
         if snap.get("synced"):
             return snap
         lookahead = getattr(self, "mfp_lookahead", None)
@@ -2796,6 +2994,78 @@ class VectorApp:
                     request.status, request.response = 200, self._director_controller_state()
                 elif request.method == "GET" and request.path == "/v1/capabilities":
                     request.status, request.response = 200, {"ok": True, **self._director_capabilities()}
+                elif request.method == "GET" and request.path.startswith("/v1/signal-quality"):
+                    request.status, request.response = 200, self._signal_quality_snapshot(request.path)
+                elif request.method == "POST" and request.path == "/v1/pressure/config":
+                    request.status, request.response = self._pressure_config_update(request.body)
+                elif request.method == "POST" and request.path == "/v1/pressure/connect":
+                    try:
+                        self.pressure_control.sensor.connect()
+                        request.status, request.response = 200, {"ok": True, "sensor": self.pressure_control.sensor.snapshot()}
+                    except Exception as exc:
+                        request.status, request.response = 500, {"ok": False, "error": str(exc)}
+                elif request.method == "POST" and request.path == "/v1/semantic/civet-mode":
+                    try:
+                        body = request.body or {}
+                        if "auto_mode" in body or "denial_arc" in body:
+                            self.pressure_control.set_auto_mode(
+                                enabled=body.get("auto_mode"),
+                                denial_arc=body.get("denial_arc"),
+                            )
+                        mode = str(body.get("mode") or body.get("civet_mode") or "").strip()
+                        chosen = self.pressure_control.civet_mode
+                        if mode:
+                            chosen = self.pressure_control.set_volume_preset(
+                                mode, reanchor=bool(body.get("reanchor", True))
+                            )
+                        request.status, request.response = 200, {
+                            "ok": True,
+                            "civet_mode": chosen,
+                            "pressure_control": self.pressure_control.snapshot(),
+                        }
+                    except Exception as exc:
+                        request.status, request.response = 400, {"ok": False, "error": str(exc)}
+                elif request.method == "POST" and request.path == "/v1/semantic/pawprints-mode":
+                    try:
+                        body = request.body or {}
+                        mode = str(body.get("mode") or body.get("motion_mode") or "").strip()
+                        if not mode:
+                            raise ValueError("Missing 'mode' (reward_motion, punish_motion, or neutral)")
+                        res = self.motion_control.set_motion_mode(mode)
+                        if body.get("enable") is True and not self.motion_control.enabled:
+                            self.motion_control.configure(
+                                self.motion_control.settings,
+                                True,
+                                self.motion_control.stroke_enabled,
+                                self.motion_control.glide_enabled,
+                            )
+                            self.motion_control.save()
+                        request.status, request.response = 200, {
+                            "ok": True,
+                            **res,
+                            "motion_control": self.motion_control.snapshot(),
+                        }
+                    except Exception as exc:
+                        request.status, request.response = 400, {"ok": False, "error": str(exc)}
+                elif request.method == "POST" and request.path == "/v1/pawprints/connect":
+                    try:
+                        self.pawprints.sensor.connect()
+                        request.status, request.response = 200, {"ok": True, "pawprints": self.pawprints.snapshot()}
+                    except Exception as exc:
+                        request.status, request.response = 500, {"ok": False, "error": str(exc)}
+                elif request.method == "POST" and request.path == "/v1/pawprints/arm":
+                    try:
+                        mc = self.motion_control
+                        mc.configure(mc.settings, True, mc.stroke_enabled, mc.glide_enabled)
+                        mc.save()
+                        request.status, request.response = 200, {
+                            "ok": True,
+                            "drive_mode": mc.settings.get("drive_mode", "movement"),
+                            "motion_mode": getattr(mc, "motion_mode", "neutral"),
+                            "motion_control": mc.snapshot(),
+                        }
+                    except Exception as exc:
+                        request.status, request.response = 400, {"ok": False, "error": str(exc)}
                 elif request.method == "POST" and request.path == "/v1/preset":
                     preset = str(request.body.get("preset", "")).strip()
                     if preset not in ("Baseline", "A", "B"):
@@ -3142,7 +3412,7 @@ class VectorApp:
         else:
             address = self.director_server.address
             port = address[1] if address else self.director_port.get()
-            status.set(f"Tablet: http://{self._lan_address()}:{port}/remote   PIN {self.director_remote_pin.get()}")
+            status.set(f"Tablet: http://{self._lan_address()}:{port}/remote  |  VR HUD: http://{self._lan_address()}:{port}/hud   PIN {self.director_remote_pin.get()}")
 
     def _director_lan_remote_changed(self) -> None:
         """Rebind the listener: 0.0.0.0 with the remote on, loopback with it off."""
@@ -3163,6 +3433,69 @@ class VectorApp:
         self._configure_remote_guard()
         self._refresh_remote_status()
         self._save_settings()
+
+    def _signal_quality_snapshot(self, path: str = "/v1/signal-quality") -> dict:
+        """GET /v1/signal-quality[?output=prostate]: last 10 s of V0/C0/P0/P3/P1 for the VR HUD."""
+        import re as _re
+        want_prostate = "prostate" in str(path or "").lower()
+        client = self.prostate_restim if want_prostate else self.restim
+        history = list(client.tcode_history()) if hasattr(client, "tcode_history") else []
+        now = time.monotonic()
+        window_s = 10.0
+        axes = ("V0", "C0", "P0", "P3", "P1")
+        raw_series: dict[str, list[tuple[float, float]]] = {ax: [] for ax in axes}
+        token_re = _re.compile(r"\b(V0|C0|P0|P1|P3)(\d+)")
+        for ts, msg in history:
+            dt = ts - now
+            if dt < -window_s:
+                continue
+            for m in token_re.finditer(msg):
+                ax, digits = m.group(1), m.group(2)
+                if ax in raw_series and digits:
+                    val = int(digits) / (10 ** len(digits)) * 100.0
+                    raw_series[ax].append((round(dt, 3), round(val, 2)))
+        series = {}
+        stats = {}
+        for ax in axes:
+            pts = raw_series[ax]
+            if len(pts) > 180:
+                step = len(pts) / 180.0
+                pts = [pts[int(i * step)] for i in range(180)]
+            series[ax] = pts
+            if pts:
+                vals = [p[1] for p in pts]
+                stats[ax] = {"latest": vals[-1], "min": min(vals), "max": max(vals), "count": len(raw_series[ax])}
+            else:
+                stats[ax] = {"latest": None, "min": None, "max": None, "count": 0}
+        return {
+            "ok": True,
+            "output": "prostate" if want_prostate else "primary",
+            "connected": bool(getattr(client, "connected", False)),
+            "window_s": window_s,
+            "series": series,
+            "stats": stats,
+        }
+
+    def _pressure_config_update(self, body: dict) -> tuple[int, dict]:
+        """POST /v1/pressure/config: live Civet Primary/Prostate curve & toggle control for VR HUD."""
+        pc = self.pressure_control
+        try:
+            settings = dict(pc.settings)
+            for key in ("vol_civ_low", "vol_civ_high", "vol_min", "vol_hold", "vol_recovery", "vol_average", "vol_deadband", "vol_track"):
+                if key in body and body[key] is not None:
+                    settings[key] = float(body[key])
+            if "volume_mode" in body and body["volume_mode"] in ("ab", "curve"):
+                settings["volume_mode"] = body["volume_mode"]
+            for ckey in ("vol_curve", "prostate_vol_curve"):
+                if isinstance(body.get(ckey), dict):
+                    settings[ckey] = body[ckey]
+            enabled = pc.enabled if "enabled" not in body else bool(body["enabled"])
+            prostate_enabled = pc.prostate_vol_enabled if "prostate_vol_enabled" not in body else bool(body["prostate_vol_enabled"])
+            pc.configure(settings, enabled, prostate_vol_enabled=prostate_enabled)
+            pc.save()
+            return 200, {"ok": True, "pressure_control": pc.snapshot()}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
 
     def _remote_state(self) -> dict:
         """GET /v1/remote/state: the small slice of state the tablet page polls once a second."""
@@ -3223,6 +3556,57 @@ class VectorApp:
                              "options": list(self.BOTTOM_FOCUS_PROFILE_NAMES)},
             "spatial_gain": gains,
             "timeline_events": self._timeline_events_state(),
+            "conductor": self._conductor_remote_state(),
+        }
+
+    def _conductor_remote_state(self) -> dict:
+        """Compact live Conductor score slice for the Phone/Tablet Live Cockpit."""
+        plan = getattr(self, "_event_plan", None)
+        if plan is None and self.timeline.loaded:
+            plan = self._ensure_script_arc_plan()
+        pos_s = self.timeline.position_seconds()
+        stage = "idle"
+        if plan is not None:
+            stage = "steady"
+            if pos_s is not None:
+                cue = plan.orchestra_cue(pos_s)
+                if cue.get("available"):
+                    stage = str(cue.get("stage") or "steady")
+        rule_status = self.activity_rules_engine.status_dict()
+        segments = []
+        planned_events = []
+        duration_s = 0.0
+        if plan is not None and plan.duration_s > 0.0:
+            duration_s = round(float(plan.duration_s), 1)
+            max_e = max((max(0.0, float(seg.energy_score)) for seg in plan.segments), default=1.0)
+            if max_e <= 1e-6:
+                max_e = 1.0
+            segments = [
+                {
+                    "s": round(float(seg.start_s), 1),
+                    "e": round(float(seg.end_s), 1),
+                    "p": seg.phase,
+                    "n": round(min(1.0, max(0.0, float(seg.energy_score) / max_e)), 3),
+                }
+                for seg in plan.segments
+            ]
+            planned_events = [
+                {
+                    "t": round(ev.time_ms / 1000.0, 1),
+                    "d": round(ev.duration_ms / 1000.0, 1),
+                    "n": ev.name,
+                    "p": ev.phase,
+                }
+                for ev in plan.events
+            ]
+        return {
+            "stage": stage,
+            "active_rule": rule_status.get("active_rule") or None,
+            "activity_rules_enabled": bool(self.activity_rules_enabled.get()),
+            "position_seconds": None if pos_s is None else round(float(pos_s), 1),
+            "duration_seconds": duration_s,
+            "segments": segments,
+            "planned_events": planned_events,
         }
 
     def _remote_levels(self, body: dict) -> tuple[int, dict]:
@@ -3404,7 +3788,7 @@ class VectorApp:
         self.timeline_events_status_display.set(
             f"Events: {loaded.event_count} loaded, {len(loaded.steps)} steps"
         )
-        self._refresh_output_config()
+        self._publish_output_config()
 
     def _timeline_events_browse(self) -> None:
         path = filedialog.askopenfilename(
@@ -3422,25 +3806,205 @@ class VectorApp:
         self.event_engine.clear()
         self.timeline_events_file_display.set("None loaded")
         self.timeline_events_status_display.set("Events: no file loaded")
-        self._refresh_output_config()
+        self._publish_output_config()
+        self._refresh_conductor_ribbon()
 
     def _timeline_events_enabled_changed(self) -> None:
-        self._refresh_output_config()
+        self._publish_output_config()
         self._save_settings()
 
-    def _auto_load_events_for_media(self, media_path: str | None, *, force: bool = False) -> None:
-        if not media_path or not self.timeline_auto_load_events.get():
+    def _ensure_script_arc_plan(self) -> EventPlan | None:
+        if not self.timeline.loaded:
+            self._event_plan = None
+            self._last_arc_script_file = None
+            return None
+        meta = self.timeline.metadata()
+        script_file = str(meta.get("file") or "")
+        density = self.timeline_auto_plan_density.get()
+        if self._event_plan is not None and self._last_arc_script_file == f"{script_file}|{density}":
+            return self._event_plan
+        actions = self.timeline.actions_copy()
+        plan = plan_funscript_events(
+            actions,
+            density=density,
+            param_overrides=self.DIRECTOR_EVENT_PARAM_OVERRIDES,
+        )
+        self._event_plan = plan
+        self._last_arc_script_file = f"{script_file}|{density}"
+        return plan
+
+    def _auto_plan_timeline_events(self, *, manual: bool = True) -> None:
+        if not self.timeline.loaded:
+            if manual:
+                messagebox.showinfo("Auto-Plan Events", "Load a .funscript first to auto-plan Custom Events.")
             return
-        if not force and media_path == self._last_auto_events_media:
+        self._last_arc_script_file = None
+        plan = self._ensure_script_arc_plan()
+        if plan is None:
+            return
+        try:
+            self.event_engine.load_events_data(
+                plan.to_events_data(),
+                source_label=f"Auto-planned ({plan.density})",
+            )
+            script_name = str(self.timeline.metadata().get("file") or "")
+            label = f"Auto-planned ({plan.density}, {len(plan.events)} events)"
+            if script_name:
+                label = f"{label} — {script_name}"
+            self.timeline_events_file_display.set(label)
+            self.timeline_events_status_display.set(plan.summary_line())
+            self._publish_output_config()
+            self._refresh_conductor_ribbon()
+            dlg = getattr(self, "_event_review_dialog", None)
+            if dlg is not None and dlg.winfo_exists():
+                dlg.refresh()
+        except Exception as exc:
+            if manual:
+                messagebox.showerror("Auto-Plan Events", str(exc))
+            else:
+                self.timeline_events_status_display.set(f"Auto-plan error: {exc}")
+
+    def _save_planned_events_yaml(self) -> None:
+        plan = self._event_plan or self._ensure_script_arc_plan()
+        if plan is None or not plan.events:
+            messagebox.showinfo("Save Events YAML", "Load a .funscript and run Auto-plan events first.")
+            return
+        meta = self.timeline.metadata()
+        stem = os.path.splitext(str(meta.get("file") or "session"))[0]
+        path = filedialog.asksaveasfilename(
+            title="Save auto-planned events YAML",
+            initialfile=f"{stem}.events.yml",
+            defaultextension=".events.yml",
+            filetypes=[("Events YAML", "*.events.yml *.yml"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(plan.to_yaml())
+            self.timeline_events_status_display.set(f"Saved {os.path.basename(path)} ({len(plan.events)} events)")
+        except OSError as exc:
+            messagebox.showerror("Save Events YAML", str(exc))
+
+    def _auto_load_events_for_media(self, media_path: str | None, *, force: bool = False) -> None:
+        if not media_path:
+            return
+        script_path = str(self.timeline.metadata().get("path") or "")
+        key = (media_path, script_path)
+        if not force and key == getattr(self, "_last_auto_events_key", None):
             return
         self._last_auto_events_media = media_path
-        libraries = [x.strip() for x in self.timeline_script_libraries.get().split(";") if x.strip()]
-        match = find_matching_events_file(media_path, libraries)
-        if match:
-            try:
-                self._load_timeline_events_path(match)
-            except Exception as exc:
-                self.timeline_events_status_display.set(f"Events auto-load error: {exc}")
+        self._last_auto_events_key = key
+
+        # Reset any previous video's loaded events and cached arc plan before loading/planning the new one.
+        self.event_engine.clear()
+        self._event_plan = None
+        self._last_arc_script_file = None
+        self.timeline_events_file_display.set("None loaded")
+        self.timeline_events_status_display.set("Events: no file loaded")
+        self._publish_output_config()
+
+        if self.timeline_auto_load_events.get():
+            libraries = [x.strip() for x in self.timeline_script_libraries.get().split(";") if x.strip()]
+            match = find_matching_events_file(media_path, libraries)
+            if match:
+                try:
+                    self._load_timeline_events_path(match)
+                    self._ensure_script_arc_plan()
+                    self._refresh_conductor_ribbon()
+                    dlg = getattr(self, "_event_review_dialog", None)
+                    if dlg is not None and dlg.winfo_exists():
+                        dlg.refresh()
+                    return
+                except Exception as exc:
+                    self.timeline_events_status_display.set(f"Events auto-load error: {exc}")
+                    self._refresh_conductor_ribbon()
+                    return
+        # No hand-authored .events.yml found: build arc map and optionally auto-plan events
+        self._ensure_script_arc_plan()
+        if self.timeline_auto_plan_events.get() and self.timeline.loaded:
+            self._auto_plan_timeline_events(manual=False)
+        else:
+            self._refresh_conductor_ribbon()
+            dlg = getattr(self, "_event_review_dialog", None)
+            if dlg is not None and dlg.winfo_exists():
+                dlg.refresh()
+
+    def _conductor_ribbon_seek(self, seconds: float) -> None:
+        self.timeline_manual_position.set(round(max(0.0, float(seconds)), 2))
+        self._timeline_seek()
+
+    def _apply_edited_event_plan(self, plan: EventPlan) -> None:
+        try:
+            self.event_engine.load_events_data(
+                plan.to_events_data(),
+                source_label=f"Auto-planned ({plan.density}, edited)",
+            )
+            script_name = str(self.timeline.metadata().get("file") or "")
+            label = f"Auto-planned ({plan.density}, {len(plan.events)} events, edited)"
+            if script_name:
+                label = f"{label} — {script_name}"
+            self.timeline_events_file_display.set(label)
+            self.timeline_events_status_display.set(plan.summary_line())
+            self._publish_output_config()
+            self._refresh_conductor_ribbon()
+        except Exception as exc:
+            messagebox.showerror("Event Review", str(exc))
+
+    def _open_event_plan_review(self) -> None:
+        if not self.timeline.loaded:
+            messagebox.showinfo("Auto-Plan Event Review", "Load a .funscript first to review auto-planned events.")
+            return
+        if self._event_plan is None:
+            self._auto_plan_timeline_events(manual=False)
+        dlg = getattr(self, "_event_review_dialog", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.refresh()
+            dlg.lift()
+            dlg.focus_force()
+            return
+        catalog_names = sorted(self.DIRECTOR_EVENT_CATALOG.keys())
+        self._event_review_dialog = EventPlanReviewDialog(
+            self.root,
+            get_plan=lambda: self._event_plan,
+            event_choices=catalog_names,
+            param_overrides=self.DIRECTOR_EVENT_PARAM_OVERRIDES,
+            on_plan_changed=self._apply_edited_event_plan,
+            on_seek=self._conductor_ribbon_seek,
+            on_replan=lambda: self._auto_plan_timeline_events(manual=False),
+            on_save_yaml=self._save_planned_events_yaml,
+        )
+
+    def _refresh_conductor_ribbon(self) -> None:
+        ribbon = getattr(self, "conductor_ribbon", None)
+        if ribbon is None:
+            return
+        script_name = str(self.timeline.metadata().get("file") or "") if self.timeline.loaded else ""
+        plan = getattr(self, "_event_plan", None)
+        last_arc_file = (getattr(self, "_last_arc_script_file", None) or "").split("|", 1)[0]
+        if self.timeline.loaded and (plan is None or last_arc_file != script_name):
+            plan = self._ensure_script_arc_plan()
+        pos_s = self.timeline.position_seconds()
+        media_ms = None if pos_s is None else int(round(pos_s * 1000.0))
+        stage = None
+        if plan is not None and pos_s is not None:
+            cue = plan.orchestra_cue(pos_s)
+            if cue.get("available"):
+                stage = str(cue.get("stage") or "steady")
+        rule_status = self.activity_rules_engine.status_dict()
+        active_rule = rule_status.get("active_rule") or None
+        active_events = self.event_engine.active_event_names(media_ms)
+        next_s, next_name = self.event_engine.next_event_in_seconds(media_ms)
+        ribbon.update_state(
+            plan=plan,
+            position_s=pos_s,
+            stage=stage,
+            active_rule=str(active_rule) if active_rule else None,
+            next_event_name=next_name,
+            next_event_in_s=next_s,
+            active_event_name=(active_events[0] if active_events else None),
+            script_name=(script_name or None),
+        )
 
     def _refresh_timeline_window(self) -> None:
         snap = self.timeline.snapshot()
@@ -3459,6 +4023,7 @@ class VectorApp:
         if snap.get("loaded"):
             self.timeline_file_display.set(str(snap.get("file") or "Loaded funscript"))
         self._tick_activity_rules()
+        self._refresh_conductor_ribbon()
         if not snap.get("loaded"):
             self.timeline_status_display.set("Timeline idle — load a .funscript to enable authored lookahead")
             return
@@ -4010,6 +4575,7 @@ class VectorApp:
     PRIMARY_SPATIAL_MODELS = {
         "top_moving_focus": "Moving focus",
         "top_depth_spread": "Depth spread",
+        "top_split_stroke_cascade": "Split-Stroke Cascade",
         "top_howl_positional": "Howl Positional",
         "top_howl_dynamic": "Howl Dynamic",
         "top_custom": "Custom",
@@ -4021,7 +4587,13 @@ class VectorApp:
                      if value == model), "top_moving_focus")
 
     def _sync_primary_spatial(self, *_args) -> None:
-        self.director_primary_spatial.set(self._primary_spatial_choice())
+        choice = self._primary_spatial_choice()
+        self.director_primary_spatial.set(choice)
+        if hasattr(self, "split_stroke_enabled"):
+            if choice == "top_split_stroke_cascade" and not self.split_stroke_enabled.get():
+                self.split_stroke_enabled.set(True)
+            elif choice != "top_split_stroke_cascade" and self.split_stroke_enabled.get():
+                self.split_stroke_enabled.set(False)
 
     def _set_director_primary_spatial(self, choice: str) -> None:
         if choice not in self.PRIMARY_SPATIAL_MODELS:
@@ -4165,6 +4737,8 @@ class VectorApp:
         })
         self._status_updates.put((self.top_spatial_gain_display, result.gain_displays[0]))
         self._status_updates.put((self.bottom_spatial_gain_display, result.gain_displays[1]))
+        if hasattr(self, "movement_conductor"):
+            self.movement_conductor.ingest_l0(sample.output_l0)
         self.restim_sender.submit(
             lambda args=result.primary_args, overrides=result.primary_overrides:
                 self.restim.send_primary(*args, overrides=overrides))
@@ -4205,6 +4779,11 @@ class VectorApp:
     def _activity_rules_changed(self) -> None:
         try:
             self.activity_rules_engine.min_hold_seconds = max(1.0, float(self.activity_rules_min_hold.get()))
+        except (tk.TclError, ValueError):
+            pass
+        try:
+            self.activity_rules_engine.stale_rotate_enabled = bool(self.activity_rules_stale_rotate_enabled.get())
+            self.activity_rules_engine.stale_rotate_seconds = max(10.0, float(self.activity_rules_stale_rotate_seconds.get()))
         except (tk.TclError, ValueError):
             pass
         if not self.activity_rules_enabled.get():
@@ -4286,8 +4865,17 @@ class VectorApp:
             self.activity_rules_engine.min_hold_seconds = max(1.0, float(self.activity_rules_min_hold.get()))
         except (tk.TclError, ValueError):
             pass
+        try:
+            self.activity_rules_engine.stale_rotate_enabled = bool(self.activity_rules_stale_rotate_enabled.get())
+            self.activity_rules_engine.stale_rotate_seconds = max(10.0, float(self.activity_rules_stale_rotate_seconds.get()))
+        except (tk.TclError, ValueError):
+            pass
         timeline_snap = self._timeline_or_lookahead_snapshot()
-        director_locked = bool(getattr(self, "director_server", None) and self.director_server.guard.status().get("locked"))
+        director_locked = bool(
+            not self.activity_rules_allow_with_director.get()
+            and getattr(self, "director_server", None)
+            and self.director_server.guard.status().get("locked")
+        )
         lookahead_wins = self._lookahead_windows_for_rules() if self.activity_rules_enabled.get() else None
         triggered = self.activity_rules_engine.evaluate(
             timeline_snap,
@@ -4525,15 +5113,27 @@ class VectorApp:
             strength = min(100, max(0, int(self.l0_shaping_strength_percent.get())))
         except (tk.TclError, ValueError):
             strength = 50
+        bias_mode = normalize_bias_mode(self.l0_bias_mode.get())
+        effective_bias = effective_bias_for_focus(bias_mode, self.director_top_focus.get())
+        try:
+            bias_strength = min(100, max(0, int(self.l0_bias_strength_percent.get())))
+        except (tk.TclError, ValueError):
+            bias_strength = 100
         shaper = self.input_pipeline.shaper
         return {
             "mode": mode,
             "key": SHAPING_KEY_BY_MODE[mode],
             "strength_percent": strength,
+            "bias_mode": bias_mode,
+            "bias_key": KEY_BY_BIAS[bias_mode],
+            "effective_bias_mode": effective_bias,
+            "effective_bias_key": KEY_BY_BIAS[effective_bias],
+            "bias_strength_percent": bias_strength,
             "active": bool(shaper.active),
             "added_delay_ms": round(shaper.nominal_lag_ms()),
             "status": self.l0_shaping_status.get(),
             "options": [{"key": SHAPING_KEY_BY_MODE[m], "label": m} for m in SHAPING_MODES],
+            "bias_options": [{"key": KEY_BY_BIAS[b], "label": b} for b in BIAS_MODES],
             "strength_presets": dict(SHAPING_STRENGTH_PRESETS),
         }
 
@@ -4562,12 +5162,29 @@ class VectorApp:
                     or not 0 <= value <= 100:
                 return 400, {"ok": False, "error": "strength_percent must be a number from 0 to 100"}
             strength = int(round(value))
-        if mode is None and strength is None:
-            return 400, {"ok": False, "error": "send l0_shaping and/or strength_percent (or strength)"}
+        bias_mode = None
+        if "bias" in body or "bias_mode" in body:
+            raw_b = body.get("bias") if "bias" in body else body.get("bias_mode")
+            bias_mode = resolve_bias_name(raw_b)
+            if bias_mode is None:
+                return 400, {"ok": False, "error": "unknown bias mode",
+                             "bias_modes": [KEY_BY_BIAS[b] for b in BIAS_MODES]}
+        bias_strength = None
+        if "bias_strength_percent" in body:
+            bv = body.get("bias_strength_percent")
+            if isinstance(bv, bool) or not isinstance(bv, (int, float)) or not math.isfinite(bv) or not 0 <= bv <= 100:
+                return 400, {"ok": False, "error": "bias_strength_percent must be a number from 0 to 100"}
+            bias_strength = int(round(bv))
+        if mode is None and strength is None and bias_mode is None and bias_strength is None:
+            return 400, {"ok": False, "error": "send l0_shaping, strength_percent, bias, and/or bias_strength_percent"}
         if mode is not None:
             self.l0_shaping_mode.set(mode)
         if strength is not None:
             self.l0_shaping_strength_percent.set(strength)
+        if bias_mode is not None:
+            self.l0_bias_mode.set(bias_mode)
+        if bias_strength is not None:
+            self.l0_bias_strength_percent.set(bias_strength)
         self.applier.commit()
         state = self._l0_shaping_state()
         self.director_semantic_status.set(f"L0 shaping: {state['status']}")
@@ -4581,21 +5198,33 @@ class VectorApp:
             strength = min(100, max(0, int(self.l0_shaping_strength_percent.get())))
         except (tk.TclError, ValueError):
             strength = 50
+        bias_mode = normalize_bias_mode(self.l0_bias_mode.get())
+        if bias_mode != self.l0_bias_mode.get():
+            self.l0_bias_mode.set(bias_mode)
+        effective_bias = effective_bias_for_focus(bias_mode, self.director_top_focus.get())
+        try:
+            bias_strength = min(100, max(0, int(self.l0_bias_strength_percent.get())))
+        except (tk.TclError, ValueError):
+            bias_strength = 100
         shaper = self.input_pipeline.shaper
         with self._input_lock:
-            shaper.configure(mode, strength / 100.0)
-        if not shaper.active:
-            self.l0_shaping_status.set("As written: no shaping")
-        else:
+            shaper.configure(mode, strength / 100.0, bias_mode=effective_bias, bias_strength=bias_strength / 100.0)
+        parts = []
+        if mode != AS_WRITTEN and strength > 0:
             lag = shaper.nominal_lag_ms()
-            extra = (f" · adds ~{lag:.0f} ms on steady strokes" if lag >= 1
-                     else " · no delay unless a limit is reached")
-            self.l0_shaping_status.set(f"{mode} {strength}%{extra}")
+            extra = (f" (~{lag:.0f} ms)" if lag >= 1 else "")
+            parts.append(f"{mode} {strength}%{extra}")
+        if bias_mode == BIAS_AUTO:
+            parts.append(f"Auto bias -> {effective_bias}" + (f" {bias_strength}%" if effective_bias != BIAS_OFF else ""))
+        elif effective_bias != BIAS_OFF and bias_strength > 0:
+            parts.append(f"{effective_bias} {bias_strength}%")
+        self.l0_shaping_status.set(" · ".join(parts) if parts else "As written: no shaping")
         try:
             smoothing = min(100, max(0, int(self.timeline_script_smoothing_percent.get())))
         except (tk.TclError, ValueError):
             smoothing = 0
         self.timeline.set_script_smoothing(smoothing / 100.0)
+        self.timeline.set_script_bias(effective_bias, bias_strength / 100.0)
 
     def _prepare_local_input(self, value: float, now: float) -> None:
         if not self._input_ready:
@@ -5068,6 +5697,10 @@ class VectorApp:
         self.motorbunny.close(stop=True)
         self.pressure_control.close()
         self.pawprints.close()
+        if hasattr(self, "buttplug_server"):
+            self.buttplug_server.stop()
+        if hasattr(self, "restim_sensors"):
+            self.restim_sensors.close()
         self.listener.stop()
         self.restim_sender.close()
         self.prostate_sender.close()
