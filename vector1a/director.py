@@ -317,6 +317,21 @@ class _Handler(BaseHTTPRequestHandler):
             from .vr_hud import HUD_PAGE_HTML
             self._send_page(HUD_PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
+        if path in ("/stage", "/stage/"):
+            if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
+                self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
+                return
+            from .stage_page import STAGE_PAGE_HTML
+            self._send_page(STAGE_PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if path == "/stage/state":
+            if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
+                self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
+                return
+            from .stage_page import format_stage_state
+            _st, vs = self.server.bridge.submit("GET", "/v1/state", {})  # type: ignore[attr-defined]
+            self._send(200, format_stage_state(vs if isinstance(vs, dict) else {}))
+            return
         if path == "/hud/state":
             if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
                 self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
@@ -357,6 +372,18 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path in ("/stage/control", "/v1/stage/flash"):
+            if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
+                self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
+                return
+            try:
+                body = self._body()
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                self._send(400, {"ok": False, "error": f"invalid json: {exc}"})
+                return
+            from .stage_page import set_stage_control
+            self._send(200, set_stage_control(body if isinstance(body, dict) else {}))
+            return
         if path in ("/hud/mfp", "/hud/gwen", "/hud/vector"):
             if not is_loopback_address(self.client_address[0]) and not self.server.guard.lan_enabled:  # type: ignore[attr-defined]
                 self._send(403, {"ok": False, "error": "LAN remote is off in Vector"})
